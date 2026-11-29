@@ -5,6 +5,9 @@ import { TasksController, TasksHost } from '../../providers/TasksController';
 import { TaskDetailProvider } from '../../providers/TaskDetailProvider';
 import { BacklogParser } from '../../core/BacklogParser';
 import { ExtensionMessage, Task } from '../../core/types';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 
 /**
  * Direct unit tests for the host-agnostic TasksController, driven through a mock
@@ -341,5 +344,30 @@ describe('TasksController', () => {
     await controller.refresh();
     expect(mockParser.getTasksWithCrossBranch).toHaveBeenCalled();
     expect(mockParser.getTasks).not.toHaveBeenCalled();
+  });
+
+  it('logs a load line and a render line when BACKLOG_PERF_LOG is set', async () => {
+    const file = path.join(os.tmpdir(), `tasks-perf-${process.pid}-${Date.now()}.jsonl`);
+    process.env.BACKLOG_PERF_LOG = file;
+    try {
+      (mockParser.getTasks as ReturnType<typeof vi.fn>).mockResolvedValue([
+        { id: 'TASK-1', title: 'One', status: 'To Do', dependencies: [] } as unknown as Task,
+      ]);
+      const controller = new TasksController(host, mockParser, mockContext);
+      await controller.refresh();
+      expect(posted.find((m) => m.type === 'tasksUpdated')).toMatchObject({ perf: true });
+      await controller.handleMessage({ type: 'perfRender', ms: 7, cards: 1 });
+      const lines = fs
+        .readFileSync(file, 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l));
+      expect(lines[0]).toMatchObject({ event: 'load', kind: 'full', cards: 1 });
+      expect(lines[0].bytes).toBeGreaterThan(0);
+      expect(lines[1]).toMatchObject({ event: 'render', ms: 7, cards: 1 });
+    } finally {
+      delete process.env.BACKLOG_PERF_LOG;
+      fs.rmSync(file, { force: true });
+    }
   });
 });

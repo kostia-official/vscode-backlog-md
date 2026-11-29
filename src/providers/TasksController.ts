@@ -18,6 +18,7 @@ import { StatusCallbackRunner } from '../core/StatusCallbackRunner';
 import { detectIntegration } from '../core/AgentIntegrationDetector';
 import { BacklogCli } from '../core/BacklogCli';
 import { lastSevenDays } from '../core/recentActivity';
+import { perfEnabled, perfLog } from '../core/perfLog';
 
 export type TasksViewMode =
   | 'kanban'
@@ -219,6 +220,7 @@ export class TasksController {
         this.dataSourceMode = 'cross-branch';
       }
 
+      const loadStart = performance.now();
       let taskLoader: Promise<Task[]>;
       if (this.viewMode === 'archived') {
         taskLoader = this.parser.getArchivedTasks();
@@ -317,7 +319,17 @@ export class TasksController {
       this.host.postMessage({ type: 'milestoneGroupingChanged', enabled: this.milestoneGrouping });
       this.host.postMessage({ type: 'statusesUpdated', statuses });
       this.host.postMessage({ type: 'milestonesUpdated', milestones });
-      this.host.postMessage({ type: 'tasksUpdated', tasks: tasksWithBlocks });
+      const perf = perfEnabled();
+      this.host.postMessage({
+        type: 'tasksUpdated',
+        tasks: tasksWithBlocks,
+        ...(perf && { perf }),
+      });
+      if (perf) {
+        const ms = performance.now() - loadStart;
+        const bytes = Buffer.byteLength(JSON.stringify(tasksWithBlocks));
+        perfLog('load', { kind: 'full', ms, bytes, cards: tasksWithBlocks.length });
+      }
       if (this.pendingLabel) {
         this.host.postMessage({ type: 'setLabelFilter', label: this.pendingLabel });
       }
@@ -335,6 +347,10 @@ export class TasksController {
     switch (message.type) {
       case 'refresh':
         await this.refresh();
+        break;
+
+      case 'perfRender':
+        perfLog('render', { ms: message.ms, cards: message.cards });
         break;
 
       case 'openTask': {

@@ -195,6 +195,7 @@ export interface BacklogConfig {
  */
 export type WebviewMessage =
   | { type: 'refresh' }
+  | { type: 'perfRender'; ms: number; cards: number }
   | {
       type: 'selectTask';
       taskId: string;
@@ -271,7 +272,7 @@ export type DataSourceMode = 'local-only' | 'cross-branch';
  * Message from extension to webview
  */
 export type ExtensionMessage =
-  | { type: 'tasksUpdated'; tasks: Task[] }
+  | { type: 'tasksUpdated'; tasks: Task[]; perf?: boolean }
   | { type: 'taskUpdated'; task: Task }
   | { type: 'milestonesUpdated'; milestones: Milestone[] }
   | { type: 'statusesUpdated'; statuses: string[] }
