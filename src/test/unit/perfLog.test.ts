@@ -7,8 +7,11 @@ import { perfEnabled, perfLog } from '../../core/perfLog';
 describe('perfLog', () => {
   const file = path.join(os.tmpdir(), `perf-log-${process.pid}-${Date.now()}.jsonl`);
 
+  const saved = process.env.BACKLOG_PERF_LOG;
+
   afterEach(() => {
-    delete process.env.BACKLOG_PERF_LOG;
+    if (saved === undefined) delete process.env.BACKLOG_PERF_LOG;
+    else process.env.BACKLOG_PERF_LOG = saved;
     fs.rmSync(file, { force: true });
   });
 
@@ -28,8 +31,14 @@ describe('perfLog', () => {
   });
 
   it('Log off: writes no file', () => {
+    delete process.env.BACKLOG_PERF_LOG;
     expect(perfEnabled()).toBe(false);
     perfLog('load', { ms: 1 });
     expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it('An unwritable path does not throw', () => {
+    process.env.BACKLOG_PERF_LOG = path.join(file, 'missing-dir', 'perf.jsonl');
+    expect(() => perfLog('load', { ms: 1 })).not.toThrow();
   });
 });

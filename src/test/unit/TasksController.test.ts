@@ -348,6 +348,7 @@ describe('TasksController', () => {
 
   it('logs a load line and a render line when BACKLOG_PERF_LOG is set', async () => {
     const file = path.join(os.tmpdir(), `tasks-perf-${process.pid}-${Date.now()}.jsonl`);
+    const saved = process.env.BACKLOG_PERF_LOG;
     process.env.BACKLOG_PERF_LOG = file;
     try {
       (mockParser.getTasks as ReturnType<typeof vi.fn>).mockResolvedValue([
@@ -366,7 +367,8 @@ describe('TasksController', () => {
       expect(lines[0].bytes).toBeGreaterThan(0);
       expect(lines[1]).toMatchObject({ event: 'render', ms: 7, cards: 1 });
     } finally {
-      delete process.env.BACKLOG_PERF_LOG;
+      if (saved === undefined) delete process.env.BACKLOG_PERF_LOG;
+      else process.env.BACKLOG_PERF_LOG = saved;
       fs.rmSync(file, { force: true });
     }
   });

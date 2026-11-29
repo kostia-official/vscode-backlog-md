@@ -74,6 +74,15 @@ describe('BacklogParser id index', () => {
     expect((await parser.getTask('TASK-2'))?.title).toBe('Moved');
   });
 
+  it('a file with the id added to an earlier folder after the scan wins', async () => {
+    write('archive/tasks', 'task-5 - Old.md', 'TASK-5', 'Archived');
+    const parser = new BacklogParser(root);
+    await scanAll(parser);
+    expect((await parser.getTask('TASK-5'))?.title).toBe('Archived');
+    write('tasks', 'task-5 - New.md', 'TASK-5', 'Active');
+    expect((await parser.getTask('TASK-5'))?.title).toBe('Active');
+  });
+
   it.each([
     ['tasks first', ['tasks', 'drafts', 'completed', 'archive/tasks']],
     ['archive first', ['archive/tasks', 'completed', 'drafts', 'tasks']],

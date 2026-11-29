@@ -321,7 +321,7 @@
       !draggedTask ||
       !targetTask ||
       draggedTask.status.toLowerCase() !== targetTask.status.toLowerCase() ||
-      isReadOnlyTask(draggedTask) ||
+      isReadOnlyTask(draggedTask) || /done|complete/i.test(draggedTask.status) ||
       isReadOnlyTask(targetTask)
     ) {
       return;
@@ -362,7 +362,7 @@
       !draggedTask ||
       !targetTask ||
       draggedTask.status.toLowerCase() !== targetTask.status.toLowerCase() ||
-      isReadOnlyTask(draggedTask) ||
+      isReadOnlyTask(draggedTask) || /done|complete/i.test(draggedTask.status) ||
       isReadOnlyTask(targetTask)
     ) {
       handleDragEnd();

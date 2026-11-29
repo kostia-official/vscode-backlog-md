@@ -1,4 +1,3 @@
-import { tick } from 'svelte';
 import { vscode } from '../stores/vscode.svelte';
 
 const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
@@ -10,7 +9,6 @@ export function installPerfRender(): void {
     const board = message?.type === 'tasksUpdated' || message?.type === 'tasksPatched';
     if (!board || !message.perf) return;
     const start = performance.now();
-    await tick();
     await frame();
     await frame();
     const cards = (message.tasks ?? message.upserts).length;

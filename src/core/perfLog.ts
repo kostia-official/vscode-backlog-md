@@ -8,5 +8,9 @@ export function perfEnabled(): boolean {
 export function perfLog(event: string, fields: Record<string, unknown>): void {
   const file = process.env.BACKLOG_PERF_LOG;
   if (!file) return;
-  fs.appendFileSync(file, JSON.stringify({ event, at: Date.now(), ...fields }) + '\n');
+  try {
+    fs.appendFileSync(file, JSON.stringify({ event, at: Date.now(), ...fields }) + '\n');
+  } catch (e) {
+    console.warn('[Backlog.md] perf log:', e);
+  }
 }

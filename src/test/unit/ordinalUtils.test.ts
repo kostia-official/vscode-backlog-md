@@ -387,6 +387,17 @@ describe('ordinalUtils', () => {
         expect(apply([...column, dropped], updates)).toEqual(['A', 'X', 'B']);
       });
 
+      it('crossed neighbours (an order not by ordinal) update only the dropped card', () => {
+        const column: CardData[] = [
+          { taskId: 'D1', ordinal: 3000 },
+          { taskId: 'D5', ordinal: 2000 },
+          { taskId: 'D3', ordinal: 1000 },
+          { taskId: 'D4', ordinal: 3000 },
+        ];
+        const updates = calculateOrdinalsForDrop(column, column[1], 1);
+        expect(updates.map((u) => u.taskId)).toEqual(['D5']);
+      });
+
       it('Renumber stays local: no update for a card outside the equal run', () => {
         const column: CardData[] = [
           { taskId: 'P', ordinal: 1000 },

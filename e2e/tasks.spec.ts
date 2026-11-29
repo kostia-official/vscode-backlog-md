@@ -812,6 +812,20 @@ test.describe('Tasks View', () => {
       const task1Update = updates.find((u) => u.taskId === 'TASK-1');
       expect(task1Update).toBeDefined();
     });
+
+    test('a drop inside a Done group, sorted by date, writes no ordinal', async ({ page }) => {
+      await page.locator('[data-testid="status-filter"]').selectOption('status:Done');
+      await clearPostedMessages(page);
+      const target = page.locator('[data-testid="task-row-TASK-6"]');
+      const targetBox = await target.boundingBox();
+      if (!targetBox) throw new Error('Target not found');
+      await page.locator('[data-testid="drag-handle-TASK-7"]').dragTo(target, {
+        targetPosition: { x: targetBox.width / 2, y: targetBox.height * 0.25 },
+      });
+      await page.waitForTimeout(100);
+      const messages = await getPostedMessages(page);
+      expect(messages.some((message) => message.type === 'reorderTasks')).toBe(false);
+    });
   });
 
   test.describe('Kanban Read-Only Cards', () => {

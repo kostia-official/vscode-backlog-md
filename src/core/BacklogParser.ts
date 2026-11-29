@@ -5,7 +5,6 @@ import {
   Task,
   TaskStatus,
   TaskPriority,
-  TaskFolder,
   ChecklistItem,
   Milestone,
   BacklogConfig,
@@ -16,6 +15,7 @@ import {
 } from './types';
 import { GitBranchService } from './GitBranchService';
 import { CrossBranchTaskLoader } from './CrossBranchTaskLoader';
+import { TaskIndex } from './taskIndex';
 
 /**
  * Raw frontmatter structure from YAML parsing
@@ -140,9 +140,7 @@ export class BacklogParser {
   private cachedConfig: BacklogConfig | undefined;
   private cachedConfigMtime: number | undefined;
   private cachedConfigFilePath: string | undefined;
-  private taskCache = new Map<string, { mtimeMs: number; task: Task }>();
-  /** Per folder, id -> file path from its last scan; lets getTask read one file. */
-  private folderIndex = new Map<string, Map<string, string>>();
+  private index = new TaskIndex();
   private cachedMilestones: Milestone[] | null = null;
   private milestonesDirMtime: number | undefined;
 
@@ -185,9 +183,9 @@ export class BacklogParser {
    */
   invalidateTaskCache(filePath?: string): void {
     if (filePath) {
-      this.taskCache.delete(filePath);
+      this.index.parsed.delete(filePath);
     } else {
-      this.taskCache.clear();
+      this.index.clear();
       this.invalidateMilestoneCache();
     }
   }
@@ -214,9 +212,10 @@ export class BacklogParser {
     const folderPath = path.join(this.backlogPath, folderName);
     console.log(`[Backlog.md Parser] Looking for tasks in: ${folderPath}`);
 
+    const scanMtime = this.index.mtime(folderPath);
     if (!fs.existsSync(folderPath)) {
       console.log(`[Backlog.md Parser] Path does not exist: ${folderPath}`);
-      this.folderIndex.set(folderName, new Map());
+      this.index.record(folderPath, scanMtime, []);
       return [];
     }
 
@@ -239,9 +238,9 @@ export class BacklogParser {
 
     // Evict cache entries for files that no longer exist in this folder
     const folderPrefix = folderPath + path.sep;
-    for (const cachedPath of this.taskCache.keys()) {
+    for (const cachedPath of this.index.parsed.keys()) {
       if (cachedPath.startsWith(folderPrefix) && !currentPaths.has(cachedPath)) {
-        this.taskCache.delete(cachedPath);
+        this.index.parsed.delete(cachedPath);
       }
     }
 
@@ -259,33 +258,15 @@ export class BacklogParser {
     const dedupedTasks =
       seenIds.size === tasks.length ? tasks : [...seenIds.values()].map((idx) => tasks[idx]);
 
-    this.folderIndex.set(folderName, new Map(dedupedTasks.map((t) => [t.id, t.filePath])));
+    this.index.record(folderPath, scanMtime, dedupedTasks);
     console.log(
       `[Backlog.md Parser] Successfully parsed ${dedupedTasks.length} tasks from ${folderName}`
     );
     return dedupedTasks;
   }
 
-  /** One task file through the mtime cache, with its milestone and folder set. */
-  private async loadTaskFile(
-    filePath: string,
-    folderName: string,
-    milestones: Milestone[]
-  ): Promise<Task | undefined> {
-    const stat = fs.statSync(filePath);
-    const cached = this.taskCache.get(filePath);
-    let task: Task | undefined;
-    if (cached && cached.mtimeMs === stat.mtimeMs) {
-      task = cached.task;
-    } else {
-      task = await this.parseTaskFile(filePath);
-      if (task) this.taskCache.set(filePath, { mtimeMs: stat.mtimeMs, task });
-    }
-    if (task) {
-      task.milestone = this.resolveMilestoneValue(task.milestone, milestones);
-      task.folder = (folderName === 'archive/tasks' ? 'archive' : folderName) as TaskFolder;
-    }
-    return task;
+  private loadTaskFile(filePath: string, folder: string, ms = this.getMilestonesFromFiles()) {
+    return this.index.load(filePath, folder, this, (m) => this.resolveMilestoneValue(m, ms));
   }
 
   /**
@@ -319,21 +300,13 @@ export class BacklogParser {
    */
   async getTask(taskId: string): Promise<Task | undefined> {
     const folders = ['tasks', 'drafts', 'completed', 'archive/tasks'];
-    // Folders scanned before answer from their index: the first folder holding the id wins.
-    if (folders.every((f) => this.folderIndex.has(f))) {
-      const milestones = this.getMilestonesFromFiles();
-      for (const folder of folders) {
-        const filePath = this.folderIndex.get(folder)!.get(taskId);
-        if (!filePath) continue;
-        try {
-          const task = await this.loadTaskFile(filePath, folder, milestones);
-          if (task?.id === taskId) return task;
-        } catch {
-          // The file moved or went away: rescan below.
-        }
-        break;
-      }
-    }
+    const hit = this.index.lookup(
+      folders.map((f) => path.join(this.backlogPath, f)),
+      taskId
+    );
+    const indexed =
+      hit && (await this.loadTaskFile(hit.filePath, folders[hit.at]).catch(() => undefined));
+    if (indexed?.id === taskId) return indexed;
     for (const folder of folders) {
       const tasks = await this.getTasksFromFolder(folder);
       const found = tasks.find((t) => t.id === taskId);
