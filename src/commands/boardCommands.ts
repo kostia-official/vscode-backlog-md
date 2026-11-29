@@ -6,6 +6,7 @@ import type { TaskSource } from '../core/types';
 import type { TasksViewProvider } from '../providers/TasksViewProvider';
 import type { TasksPanelProvider } from '../providers/TasksPanelProvider';
 import { TaskDetailProvider } from '../providers/TaskDetailProvider';
+import { BoardPrefs } from '../providers/boardPrefs';
 import type { ContentDetailProvider } from '../providers/ContentDetailProvider';
 
 export interface BoardCommandDeps {
@@ -118,12 +119,7 @@ export function registerBoardCommands(context: vscode.ExtensionContext, deps: Bo
   );
 
   // Initialize context for view mode: derive from saved state
-  const savedDraftsMode = context.globalState.get<boolean>('backlog.showingDrafts', false);
-  const savedViewMode = savedDraftsMode
-    ? 'drafts'
-    : context.globalState.get<
-        'kanban' | 'list' | 'drafts' | 'archived' | 'dashboard' | 'docs' | 'decisions'
-      >('backlog.viewMode', 'kanban');
+  const savedViewMode = BoardPrefs.savedViewMode(context);
   vscode.commands.executeCommand('setContext', 'backlog.viewMode', savedViewMode);
 
   // Register filter by label command (used by task detail clickable labels)

@@ -147,7 +147,7 @@ export async function updateTask(host: BoardWriteHost, taskId: string, fields: P
       type: 'taskUpdateError',
       taskId,
       originalStatus: task.status,
-      message: `Cannot update task: ${task.id} is read-only from ${getReadOnlyTaskContext(task)}.`,
+      message: readOnlyText('update task', task),
     });
     return;
   }

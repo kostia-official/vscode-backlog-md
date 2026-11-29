@@ -10,15 +10,19 @@ export class BoardPrefs {
 
   constructor(private readonly context?: vscode.ExtensionContext) {}
 
+  /** The saved view mode; the legacy `showingDrafts` flag means drafts. */
+  static savedViewMode(context: vscode.ExtensionContext): TasksViewMode {
+    const legacyDrafts = context.globalState.get<boolean>('backlog.showingDrafts', false);
+    return legacyDrafts
+      ? 'drafts'
+      : context.globalState.get<TasksViewMode>('backlog.viewMode', 'kanban');
+  }
+
   /** Restores the saved state; returns the saved view mode, or undefined with no context. */
   load(): TasksViewMode | undefined {
     if (!this.context) return undefined;
     const state = this.context.globalState;
-    // Derive from saved state: check legacy showingDrafts flag for migration
-    const legacyDrafts = state.get<boolean>('backlog.showingDrafts', false);
-    const viewMode = legacyDrafts
-      ? 'drafts'
-      : state.get<TasksViewMode>('backlog.viewMode', 'kanban');
+    const viewMode = BoardPrefs.savedViewMode(this.context);
     this.milestoneGrouping = state.get('backlog.milestoneGrouping', false);
     this.collapsedColumns = new Set(state.get<string[]>('backlog.collapsedColumns', []));
     this.collapsedMilestones = new Set(state.get<string[]>('backlog.collapsedMilestones', []));
