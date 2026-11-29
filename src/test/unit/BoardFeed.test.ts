@@ -170,7 +170,8 @@ describe('BoardFeed', () => {
     await t.feed.load();
     const [patch] = t.of('tasksPatched');
     const card = patch.upserts.find((c) => c.id === 'T-2');
-    expect(card?.blockingDependencyIds ?? []).toEqual([]);
+    expect(card).toBeDefined();
+    expect(card!.blockingDependencyIds).toBeUndefined();
   });
 
   it('the first load after reset() and a load asked full post the whole board', async () => {

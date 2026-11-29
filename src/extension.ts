@@ -21,6 +21,7 @@ import { BacklogWorkspaceManager, type BacklogRoot } from './core/BacklogWorkspa
 import { detectPackageManager } from './core/AgentIntegrationDetector';
 
 let fileWatcher: FileWatcher | undefined;
+let watcherWiring: vscode.Disposable | undefined;
 let crossBranchStatusBarItem: vscode.StatusBarItem | undefined;
 let workspaceStatusBarItem: vscode.StatusBarItem | undefined;
 
@@ -173,7 +174,8 @@ export function activate(context: vscode.ExtensionContext) {
 
     console.log('[Backlog.md] Switching active backlog to:', root.backlogPath);
 
-    // Dispose old file watcher
+    // Dispose old file watcher and its pending batch
+    watcherWiring?.dispose();
     if (fileWatcher) {
       fileWatcher.dispose();
     }
@@ -184,7 +186,7 @@ export function activate(context: vscode.ExtensionContext) {
     watchTaskHome(fileWatcher, parser);
     context.subscriptions.push(fileWatcher);
 
-    wireWatcher(fileWatcher, watcherTargets);
+    watcherWiring = wireWatcher(fileWatcher, watcherTargets);
 
     // Update all view providers
     tasksHosts.forEach((host) => host.setWorkspaceRoot(root.projectRoot));
@@ -698,7 +700,7 @@ export function activate(context: vscode.ExtensionContext) {
   );
 
   // Listen for file changes (only if we have a file watcher)
-  if (fileWatcher) wireWatcher(fileWatcher, watcherTargets);
+  if (fileWatcher) watcherWiring = wireWatcher(fileWatcher, watcherTargets);
 
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((event) => {
@@ -718,6 +720,7 @@ export function activate(context: vscode.ExtensionContext) {
 }
 
 export function deactivate() {
+  watcherWiring?.dispose();
   if (fileWatcher) {
     fileWatcher.dispose();
   }
