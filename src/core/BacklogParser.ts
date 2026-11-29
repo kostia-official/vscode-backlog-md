@@ -1,99 +1,17 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
-import {
-  Task,
-  TaskStatus,
-  TaskPriority,
-  ChecklistItem,
-  Milestone,
-  BacklogConfig,
-  BacklogDocument,
-  BacklogDecision,
-  DocumentType,
-  DecisionStatus,
-} from './types';
+import { Task, Milestone, BacklogConfig, BacklogDocument, BacklogDecision } from './types';
 import { GitBranchService } from './GitBranchService';
 import { CrossBranchTaskLoader } from './CrossBranchTaskLoader';
 import { TaskIndex } from './taskIndex';
-
-/**
- * Raw frontmatter structure from YAML parsing
- */
-interface RawFrontmatter {
-  id?: string;
-  title?: string;
-  status?: string;
-  priority?: string;
-  milestone?: string;
-  labels?: string[] | string;
-  assignee?: string[] | string;
-  assignees?: string[] | string;
-  dependencies?: string[] | string;
-  references?: string[] | string;
-  documentation?: string[] | string;
-  type?: string;
-  parent?: string;
-  parent_task_id?: string;
-  subtasks?: string[] | string;
-  created_date?: string;
-  created?: string;
-  updated_date?: string;
-  done_date?: string;
-  updated?: string;
-  ordinal?: number;
-  reporter?: string;
-}
-
-interface RawMilestoneFrontmatter {
-  id?: string;
-  title?: string;
-  name?: string;
-  description?: string;
-}
-
-/**
- * Pre-process YAML frontmatter to quote unquoted @-prefixed values
- * in assignee/reporter fields. YAML treats @ as a reserved character,
- * so bare values like `reporter: @alice` cause parse errors.
- * Matches upstream Backlog.md behavior (src/markdown/parser.ts).
- */
-function preprocessFrontmatter(raw: string): string {
-  return raw
-    .split(/\r?\n/)
-    .map((line) => {
-      const match = line.match(/^(\s*(?:assignee|reporter):\s*)(.*)$/);
-      if (!match) return line;
-
-      const prefix = match[1];
-      const value = (match[2] ?? '').trim();
-
-      // Inline array — quote any bare @-prefixed entries
-      if (value.startsWith('[')) {
-        const listMatch = value.match(/^\[(.*)\]\s*(#.*)?$/);
-        if (!listMatch) return line;
-        const items = (listMatch[1] ?? '')
-          .split(',')
-          .map((e) => e.trim())
-          .filter((e) => e.length > 0);
-        const normalized = items.map((entry) => {
-          if (entry.startsWith("'") || entry.startsWith('"')) return entry;
-          if (entry.startsWith('@'))
-            return `"${entry.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-          return entry;
-        });
-        const comment = listMatch[2] ? ` ${listMatch[2]}` : '';
-        return `${prefix}[${normalized.join(', ')}]${comment}`;
-      }
-
-      // Bare scalar — quote if not already quoted and not a block indicator
-      if (value && !value.startsWith("'") && !value.startsWith('"') && !value.startsWith('-')) {
-        return `${prefix}"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-      }
-      return line;
-    })
-    .join('\n');
-}
+import { parseTaskContent } from './taskContentParser';
+import {
+  MilestoneReader,
+  normalizeConfigMilestones,
+  resolveMilestoneValue,
+} from './milestoneReader';
+import * as docs from './docParser';
 
 /**
  * Compute subtask relationships from parentTaskId fields.
@@ -141,14 +59,16 @@ export class BacklogParser {
   private cachedConfigMtime: number | undefined;
   private cachedConfigFilePath: string | undefined;
   private index = new TaskIndex();
-  private cachedMilestones: Milestone[] | null = null;
-  private milestonesDirMtime: number | undefined;
+
+  private readonly milestones: MilestoneReader;
 
   constructor(
     private backlogPath: string,
     private resolvedConfigPath?: string,
     private workspaceRoot?: string
-  ) {}
+  ) {
+    this.milestones = new MilestoneReader(backlogPath);
+  }
 
   /**
    * Get the backlog directory path.
@@ -194,8 +114,7 @@ export class BacklogParser {
    * Invalidate the milestone cache, forcing the next getMilestonesFromFiles() call to re-read from disk.
    */
   invalidateMilestoneCache(): void {
-    this.cachedMilestones = null;
-    this.milestonesDirMtime = undefined;
+    this.milestones.invalidate();
   }
 
   /**
@@ -223,7 +142,7 @@ export class BacklogParser {
     console.log(`[Backlog.md Parser] Found ${files.length} .md files:`, files.slice(0, 5));
     const tasks: Task[] = [];
     const currentPaths = new Set<string>();
-    const milestones = this.getMilestonesFromFiles();
+    const milestones = this.milestones.fromFiles();
 
     for (const file of files) {
       const filePath = path.join(folderPath, file);
@@ -265,7 +184,7 @@ export class BacklogParser {
     return dedupedTasks;
   }
 
-  private loadTaskFile(filePath: string, folder: string, ms = this.getMilestonesFromFiles()) {
+  private loadTaskFile(filePath: string, folder: string, ms = this.milestones.fromFiles()) {
     return this.index.load(filePath, folder, this, (m) => this.resolveMilestoneValue(m, ms));
   }
 
@@ -401,13 +320,13 @@ export class BacklogParser {
    * Get all milestones, using milestone files as source-of-truth with config fallback.
    */
   async getMilestones(): Promise<Milestone[]> {
-    const fileMilestones = this.getMilestonesFromFiles();
+    const fileMilestones = this.milestones.fromFiles();
     if (fileMilestones.length > 0) {
       return fileMilestones;
     }
 
     const config = await this.getConfig();
-    return this.normalizeConfigMilestones(config.milestones);
+    return normalizeConfigMilestones(config.milestones);
   }
 
   /**
@@ -503,358 +422,7 @@ export class BacklogParser {
    * Parse task content from markdown with YAML frontmatter
    */
   parseTaskContent(content: string, filePath: string): Task | undefined {
-    const lines = content.split('\n');
-
-    // Extract ID from filename
-    const filename = path.basename(filePath, '.md');
-    const idMatch = filename.match(/^([a-zA-Z]+-\d+(?:\.\d+)*)/i);
-    const id = idMatch ? idMatch[1].toUpperCase() : filename;
-
-    // Initialize task with defaults
-    const task: Task = {
-      id,
-      title: '',
-      status: 'To Do',
-      labels: [],
-      assignee: [],
-      dependencies: [],
-      acceptanceCriteria: [],
-      definitionOfDone: [],
-      filePath,
-    };
-
-    // Parse YAML frontmatter if present
-    let lineIndex = 0;
-    if (lines[0]?.trim() === '---') {
-      lineIndex = 1;
-      const frontmatterLines: string[] = [];
-      while (lineIndex < lines.length && lines[lineIndex]?.trim() !== '---') {
-        frontmatterLines.push(lines[lineIndex]);
-        lineIndex++;
-      }
-      lineIndex++; // Skip closing ---
-
-      // Parse frontmatter using js-yaml
-      try {
-        const frontmatterYaml = preprocessFrontmatter(frontmatterLines.join('\n'));
-        const frontmatter = yaml.load(frontmatterYaml) as RawFrontmatter | null;
-        if (frontmatter) {
-          this.applyFrontmatter(frontmatter, task);
-        }
-      } catch (error) {
-        console.error(`[Backlog.md Parser] Error parsing YAML frontmatter in ${filePath}:`, error);
-      }
-    }
-
-    // Parse rest of content for sections
-    let currentSection = '';
-    const descriptionLines: string[] = [];
-    const notesLines: string[] = [];
-    const summaryLines: string[] = [];
-    const planLines: string[] = [];
-    let inDescriptionBlock = false;
-    let inStructuredBlock = false;
-
-    for (let i = lineIndex; i < lines.length; i++) {
-      const line = lines[i];
-      const trimmedLine = line.trim();
-
-      // Inside the description markers every line is description, as the CLI reads it;
-      // only the END line leaves the block.
-      if (inDescriptionBlock) {
-        if (trimmedLine === '<!-- SECTION:DESCRIPTION:END -->') {
-          inDescriptionBlock = false;
-          currentSection = '';
-        } else if (trimmedLine || descriptionLines.length > 0) {
-          descriptionLines.push(line);
-        }
-        continue;
-      }
-
-      // Track structured section markers (PLAN, NOTES, FINAL_SUMMARY)
-      if (/^<!-- SECTION:(?:PLAN|NOTES|FINAL_SUMMARY):BEGIN -->$/.test(trimmedLine)) {
-        inStructuredBlock = true;
-        continue;
-      }
-      if (/^<!-- SECTION:(?:PLAN|NOTES|FINAL_SUMMARY):END -->$/.test(trimmedLine)) {
-        inStructuredBlock = false;
-        continue;
-      }
-
-      // Track description section markers
-      // A BEGIN with no END line after it is skipped, and the heading-based parse applies.
-      if (trimmedLine === '<!-- SECTION:DESCRIPTION:BEGIN -->') {
-        inDescriptionBlock = lines
-          .slice(i + 1)
-          .some((rest) => rest.trim() === '<!-- SECTION:DESCRIPTION:END -->');
-        continue;
-      }
-
-      // Parse title from first heading (fallback if not in frontmatter)
-      if (trimmedLine.startsWith('# ') && !task.title) {
-        const titleMatch = trimmedLine.match(/^#\s+(?:TASK-\d+\s*-\s*)?(.+)$/i);
-        if (titleMatch) {
-          task.title = titleMatch[1].trim();
-        }
-        continue;
-      }
-
-      // Parse sections — skip header detection when inside structured block markers
-      if (trimmedLine.startsWith('## ') && !inStructuredBlock) {
-        const sectionName = trimmedLine.substring(3).toLowerCase();
-
-        if (sectionName.includes('description')) {
-          currentSection = 'description';
-        } else if (sectionName.includes('acceptance criteria')) {
-          currentSection = 'acceptance';
-        } else if (sectionName.includes('definition of done')) {
-          currentSection = 'dod';
-        } else if (sectionName.includes('implementation notes') || sectionName === 'notes') {
-          currentSection = 'notes';
-        } else if (sectionName.includes('plan')) {
-          // "## Plan" or "## Implementation Plan" but NOT "## Implementation Notes"
-          currentSection = 'plan';
-        } else if (sectionName.includes('final summary') || sectionName.includes('summary')) {
-          currentSection = 'summary';
-        } else {
-          currentSection = '';
-        }
-        continue;
-      }
-
-      // Handle section content
-      if (currentSection === 'description') {
-        if ((trimmedLine || descriptionLines.length > 0) && !trimmedLine.startsWith('<!--')) {
-          descriptionLines.push(line);
-        }
-      } else if (currentSection === 'acceptance') {
-        const checkItem = this.parseChecklistItem(trimmedLine, task.acceptanceCriteria.length + 1);
-        if (checkItem) {
-          task.acceptanceCriteria.push(checkItem);
-        }
-      } else if (currentSection === 'dod') {
-        const checkItem = this.parseChecklistItem(trimmedLine, task.definitionOfDone.length + 1);
-        if (checkItem) {
-          task.definitionOfDone.push(checkItem);
-        }
-      } else if (
-        currentSection === 'notes' &&
-        (trimmedLine || notesLines.length > 0) &&
-        !trimmedLine.startsWith('<!--')
-      ) {
-        notesLines.push(line);
-      } else if (
-        currentSection === 'summary' &&
-        (trimmedLine || summaryLines.length > 0) &&
-        !trimmedLine.startsWith('<!--')
-      ) {
-        summaryLines.push(line);
-      } else if (
-        currentSection === 'plan' &&
-        (trimmedLine || planLines.length > 0) &&
-        !trimmedLine.startsWith('<!--')
-      ) {
-        planLines.push(line);
-      }
-    }
-
-    task.description = descriptionLines.join('\n').trim() || undefined;
-    task.implementationNotes = notesLines.join('\n').trim() || undefined;
-    task.finalSummary = summaryLines.join('\n').trim() || undefined;
-    task.implementationPlan = planLines.join('\n').trim() || undefined;
-
-    return task.title ? task : undefined;
-  }
-
-  /**
-   * Apply parsed YAML frontmatter to task object
-   */
-  private applyFrontmatter(fm: RawFrontmatter, task: Task): void {
-    if (fm.id) {
-      task.id = String(fm.id).toUpperCase();
-    }
-    if (fm.title) {
-      task.title = String(fm.title);
-    }
-    if (fm.status) {
-      task.status = this.parseStatus(String(fm.status));
-    }
-    if (fm.priority) {
-      task.priority = this.parsePriority(String(fm.priority));
-    }
-    if (fm.milestone) {
-      task.milestone = String(fm.milestone);
-    }
-    if (fm.labels) {
-      task.labels = this.normalizeStringArray(fm.labels);
-    }
-    if (fm.assignee || fm.assignees) {
-      task.assignee = this.normalizeStringArray(fm.assignee || fm.assignees);
-    }
-    if (fm.dependencies) {
-      task.dependencies = this.normalizeStringArray(fm.dependencies);
-    }
-    if (fm.created_date || fm.created) {
-      task.createdAt = this.normalizeDateValue(fm.created_date || fm.created);
-    }
-    if (fm.updated_date || fm.updated) {
-      task.updatedAt = this.normalizeDateValue(fm.updated_date || fm.updated);
-    }
-    if (fm.done_date) task.doneAt = this.normalizeDateValue(fm.done_date);
-    if (fm.parent_task_id || fm.parent) {
-      task.parentTaskId = String(fm.parent_task_id || fm.parent);
-    }
-    if (fm.subtasks) {
-      task.subtasks = this.normalizeStringArray(fm.subtasks);
-    }
-    if (fm.references) {
-      task.references = this.normalizeStringArray(fm.references);
-    }
-    if (fm.documentation) {
-      task.documentation = this.normalizeStringArray(fm.documentation);
-    }
-    if (fm.type) {
-      task.type = String(fm.type);
-    }
-    if (fm.reporter) {
-      task.reporter = String(fm.reporter);
-    }
-    if (typeof fm.ordinal === 'number') {
-      task.ordinal = fm.ordinal;
-    }
-  }
-
-  /**
-   * Normalize a value that could be a string or string array into a string array
-   */
-  private normalizeStringArray(value: string | string[] | undefined): string[] {
-    if (!value) return [];
-    if (Array.isArray(value)) {
-      return value.map((v) => String(v).trim()).filter(Boolean);
-    }
-    return [String(value).trim()].filter(Boolean);
-  }
-
-  private getMilestonesFromFiles(): Milestone[] {
-    const milestonesPath = path.join(this.backlogPath, 'milestones');
-    if (!fs.existsSync(milestonesPath)) return [];
-
-    try {
-      const dirMtime = fs.statSync(milestonesPath).mtimeMs;
-      if (this.cachedMilestones && this.milestonesDirMtime === dirMtime) {
-        return this.cachedMilestones;
-      }
-
-      const files = fs
-        .readdirSync(milestonesPath)
-        .filter((f) => f.endsWith('.md') && /^m-\d+/i.test(f) && f.toLowerCase() !== 'readme.md');
-
-      const milestones: Milestone[] = [];
-      for (const file of files) {
-        const parsed = this.parseMilestoneFile(path.join(milestonesPath, file));
-        if (parsed) milestones.push(parsed);
-      }
-
-      const sorted = milestones.sort((a, b) =>
-        a.id.localeCompare(b.id, undefined, { numeric: true })
-      );
-      this.cachedMilestones = sorted;
-      this.milestonesDirMtime = dirMtime;
-      return sorted;
-    } catch {
-      return [];
-    }
-  }
-
-  private parseMilestoneFile(filePath: string): Milestone | undefined {
-    if (!fs.existsSync(filePath)) return undefined;
-    const content = fs.readFileSync(filePath, 'utf-8');
-    const lines = content.split('\n');
-    const filename = path.basename(filePath, '.md');
-    const fileIdMatch = filename.match(/^(m-\d+)/i);
-    const fallbackId = fileIdMatch?.[1]?.toLowerCase();
-
-    let lineIndex = 0;
-    let rawFrontmatter: RawMilestoneFrontmatter | null = null;
-    if (lines[0]?.trim() === '---') {
-      lineIndex = 1;
-      const frontmatterLines: string[] = [];
-      while (lineIndex < lines.length && lines[lineIndex]?.trim() !== '---') {
-        frontmatterLines.push(lines[lineIndex]);
-        lineIndex++;
-      }
-      lineIndex++;
-      try {
-        rawFrontmatter =
-          (yaml.load(frontmatterLines.join('\n')) as RawMilestoneFrontmatter) || null;
-      } catch {
-        rawFrontmatter = null;
-      }
-    }
-
-    const id = String(rawFrontmatter?.id || fallbackId || '')
-      .trim()
-      .toLowerCase();
-    const frontmatterTitle = rawFrontmatter?.title || rawFrontmatter?.name;
-    let name = String(frontmatterTitle || '').trim();
-    let description = String(rawFrontmatter?.description || '').trim();
-
-    const bodyLines = lines.slice(lineIndex);
-    if (!name) {
-      const heading = bodyLines.find((line) => line.trim().startsWith('# '));
-      if (heading) {
-        name = heading
-          .trim()
-          .replace(/^#\s+/, '')
-          .replace(/^m-\d+\s*-\s*/i, '')
-          .trim();
-      }
-    }
-    if (!description) {
-      const descriptionLines: string[] = [];
-      let inDescription = false;
-      for (const line of bodyLines) {
-        const trimmed = line.trim();
-        if (trimmed.startsWith('## ')) {
-          inDescription = trimmed.toLowerCase().includes('description');
-          continue;
-        }
-        if (inDescription && trimmed && !trimmed.startsWith('<!--')) {
-          descriptionLines.push(line);
-        }
-      }
-      description = descriptionLines.join('\n').trim();
-    }
-
-    if (!id || !name) return undefined;
-    return {
-      id,
-      name,
-      description: description || undefined,
-    };
-  }
-
-  private normalizeConfigMilestones(rawMilestones: unknown): Milestone[] {
-    if (!Array.isArray(rawMilestones)) return [];
-    return rawMilestones
-      .map((milestone): Milestone | undefined => {
-        if (typeof milestone === 'string') {
-          const value = milestone.trim();
-          if (!value) return undefined;
-          return { id: value, name: value };
-        }
-        if (typeof milestone === 'object' && milestone !== null) {
-          const record = milestone as Record<string, unknown>;
-          const id = String(record.id || record.name || '').trim();
-          const name = String(record.name || record.title || record.id || '').trim();
-          const description =
-            typeof record.description === 'string' ? record.description : undefined;
-          if (!id || !name) return undefined;
-          return { id, name, description };
-        }
-        return undefined;
-      })
-      .filter((milestone): milestone is Milestone => Boolean(milestone));
+    return parseTaskContent(content, filePath, this.cachedConfig?.statuses);
   }
 
   /**
@@ -872,161 +440,29 @@ export class BacklogParser {
     rawMilestone: string | undefined,
     milestones: Milestone[]
   ): string | undefined {
-    const normalized = String(rawMilestone || '').trim();
-    if (!normalized) return undefined;
-    const inputKey = normalized.toLowerCase();
-    const idMatch = milestones.find((milestone) => milestone.id.trim().toLowerCase() === inputKey);
-    if (idMatch) return idMatch.id;
-
-    const titleMatches = milestones.filter(
-      (milestone) => milestone.name.trim().toLowerCase() === inputKey
-    );
-    if (titleMatches.length === 1) {
-      return titleMatches[0].id;
-    }
-    return normalized;
-  }
-
-  /**
-   * Normalize a date value that may be a Date object (from yaml.load)
-   * or a string. Preserves HH:mm time when present. Handles legacy formats
-   * (DD-MM-YY, DD/MM/YY, DD.MM.YY) for upstream compatibility.
-   */
-  private normalizeDateValue(value: unknown): string {
-    if (!value) return '';
-    if (value instanceof Date) {
-      const hours = value.getUTCHours();
-      const minutes = value.getUTCMinutes();
-      const seconds = value.getUTCSeconds();
-      if (hours === 0 && minutes === 0 && seconds === 0) {
-        return value.toISOString().slice(0, 10);
-      }
-      return value.toISOString().slice(0, 16).replace('T', ' ');
-    }
-    const str = String(value)
-      .trim()
-      .replace(/^['"]|['"]$/g, '');
-    if (!str) return '';
-
-    // YYYY-MM-DD HH:mm (already correct)
-    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(str)) return str;
-
-    // YYYY-MM-DDTHH:mm → convert T to space
-    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(str)) return str.replace('T', ' ');
-
-    // YYYY-MM-DD (standard)
-    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
-
-    // Legacy: DD-MM-YY
-    let match = str.match(/^(\d{2})-(\d{2})-(\d{2})$/);
-    if (match) return `20${match[3]}-${match[2]}-${match[1]}`;
-
-    // Legacy: DD/MM/YY
-    match = str.match(/^(\d{2})\/(\d{2})\/(\d{2})$/);
-    if (match) return `20${match[3]}-${match[2]}-${match[1]}`;
-
-    // Legacy: DD.MM.YY
-    match = str.match(/^(\d{2})\.(\d{2})\.(\d{2})$/);
-    if (match) return `20${match[3]}-${match[2]}-${match[1]}`;
-
-    return str;
-  }
-
-  private parseStatus(value: string): TaskStatus {
-    const cleanValue = value.replace(/^[○◒●◑]\s*/, '');
-    const lower = cleanValue.toLowerCase();
-
-    // Normalize known statuses
-    if (lower.includes('done') || lower.includes('complete')) return 'Done';
-    if (lower.includes('progress')) return 'In Progress';
-    if (lower.includes('draft')) return 'Draft';
-    if (lower === 'to do' || lower === 'todo') return 'To Do';
-
-    // Case-insensitive match against configured statuses
-    if (this.cachedConfig?.statuses) {
-      const match = this.cachedConfig.statuses.find((s) => s.toLowerCase() === lower);
-      if (match) return match;
-    }
-
-    // Preserve custom statuses as-is
-    return cleanValue;
-  }
-
-  private parsePriority(value: string): TaskPriority | undefined {
-    const lower = value.toLowerCase();
-    if (lower.includes('high')) return 'high';
-    if (lower.includes('medium')) return 'medium';
-    if (lower.includes('low')) return 'low';
-    return undefined;
-  }
-
-  private parseChecklistItem(line: string, fallbackIndex: number): ChecklistItem | undefined {
-    // Match patterns like "- [ ] #1 Item text" or "- [x] Item text"
-    const match = line.match(/^-\s*\[([ xX])\]\s*(?:#(\d+)\s+)?(.+)$/);
-    if (!match) return undefined;
-
-    return {
-      id: match[2] ? parseInt(match[2], 10) : fallbackIndex,
-      checked: match[1].toLowerCase() === 'x',
-      text: match[3].trim(),
-    };
+    return resolveMilestoneValue(rawMilestone, milestones);
   }
 
   /**
    * Get all documents from backlog/docs/ (supports subdirectories)
    */
   async getDocuments(): Promise<BacklogDocument[]> {
-    const docsPath = path.join(this.backlogPath, 'docs');
-    if (!fs.existsSync(docsPath)) return [];
-
-    const files = this.getMarkdownFilesRecursive(docsPath);
-    const documents: BacklogDocument[] = [];
-
-    for (const filePath of files) {
-      try {
-        const doc = this.parseDocumentFile(filePath);
-        if (doc) documents.push(doc);
-      } catch (error) {
-        console.error(`[Backlog.md Parser] Error parsing document file ${filePath}:`, error);
-      }
-    }
-
-    return documents.sort((a, b) => a.title.localeCompare(b.title));
+    return docs.getDocuments(this.backlogPath);
   }
 
   /**
    * Get a single document by ID
    */
   async getDocument(docId: string): Promise<BacklogDocument | undefined> {
-    const docs = await this.getDocuments();
-    return docs.find((d) => d.id === docId);
+    const all = await this.getDocuments();
+    return all.find((d) => d.id === docId);
   }
 
   /**
    * Get all decisions from backlog/decisions/
    */
   async getDecisions(): Promise<BacklogDecision[]> {
-    const decisionsPath = path.join(this.backlogPath, 'decisions');
-    if (!fs.existsSync(decisionsPath)) return [];
-
-    const files = fs.readdirSync(decisionsPath).filter((f) => f.endsWith('.md'));
-    const decisions: BacklogDecision[] = [];
-
-    for (const file of files) {
-      try {
-        const filePath = path.join(decisionsPath, file);
-        const decision = this.parseDecisionFile(filePath);
-        if (decision) decisions.push(decision);
-      } catch (error) {
-        console.error(`[Backlog.md Parser] Error parsing decision file ${file}:`, error);
-      }
-    }
-
-    return decisions.sort((a, b) => {
-      const aNum = parseInt(a.id.replace(/\D/g, ''), 10) || 0;
-      const bNum = parseInt(b.id.replace(/\D/g, ''), 10) || 0;
-      return aNum - bNum;
-    });
+    return docs.getDecisions(this.backlogPath);
   }
 
   /**
@@ -1037,215 +473,19 @@ export class BacklogParser {
     return decisions.find((d) => d.id === decisionId);
   }
 
-  /**
-   * Recursively get all .md files from a directory
-   */
-  private getMarkdownFilesRecursive(dirPath: string): string[] {
-    const results: string[] = [];
-    if (!fs.existsSync(dirPath)) return results;
-
-    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
-    for (const entry of entries) {
-      const fullPath = path.join(dirPath, entry.name);
-      if (entry.isDirectory()) {
-        results.push(...this.getMarkdownFilesRecursive(fullPath));
-      } else if (entry.name.endsWith('.md')) {
-        results.push(fullPath);
-      }
-    }
-    return results;
-  }
-
-  /**
-   * Parse a document file from backlog/docs/
-   */
   parseDocumentFile(filePath: string): BacklogDocument | undefined {
-    if (!fs.existsSync(filePath)) return undefined;
-    const content = fs.readFileSync(filePath, 'utf-8');
-    return this.parseDocumentContent(content, filePath);
+    return docs.parseDocumentFile(filePath);
   }
 
-  /**
-   * Parse document content from markdown with YAML frontmatter
-   */
   parseDocumentContent(content: string, filePath: string): BacklogDocument | undefined {
-    const lines = content.split('\n');
-
-    // Extract ID from filename (doc-N pattern)
-    const filename = path.basename(filePath, '.md');
-    const idMatch = filename.match(/^(doc-\d+)/i);
-    const id = idMatch ? idMatch[1].toUpperCase() : filename;
-
-    const doc: BacklogDocument = {
-      id,
-      title: '',
-      tags: [],
-      content: '',
-      filePath,
-    };
-
-    // Parse YAML frontmatter
-    let lineIndex = 0;
-    if (lines[0]?.trim() === '---') {
-      lineIndex = 1;
-      const frontmatterLines: string[] = [];
-      while (lineIndex < lines.length && lines[lineIndex]?.trim() !== '---') {
-        frontmatterLines.push(lines[lineIndex]);
-        lineIndex++;
-      }
-      lineIndex++; // Skip closing ---
-
-      try {
-        const fm = yaml.load(frontmatterLines.join('\n')) as Record<string, unknown> | null;
-        if (fm) {
-          if (fm.id) doc.id = String(fm.id).toUpperCase();
-          if (fm.title) doc.title = String(fm.title);
-          if (fm.type) doc.type = String(fm.type) as DocumentType;
-          if (fm.tags) doc.tags = this.normalizeStringArray(fm.tags as string | string[]);
-          if (fm.created_date || fm.created)
-            doc.createdAt = this.normalizeDateValue(fm.created_date || fm.created);
-          if (fm.updated_date || fm.updated)
-            doc.updatedAt = this.normalizeDateValue(fm.updated_date || fm.updated);
-        }
-      } catch (error) {
-        console.error(
-          `[Backlog.md Parser] Error parsing document frontmatter in ${filePath}:`,
-          error
-        );
-      }
-    }
-
-    // Body is everything after frontmatter
-    const bodyLines = lines.slice(lineIndex);
-    doc.content = bodyLines.join('\n').trim();
-
-    // Extract title from first heading if not in frontmatter
-    if (!doc.title) {
-      const titleLine = bodyLines.find((l) => l.trim().startsWith('# '));
-      if (titleLine) {
-        doc.title = titleLine.trim().replace(/^#\s+/, '');
-      }
-    }
-
-    // Fall back to filename-based title
-    if (!doc.title) {
-      doc.title = filename.replace(/^doc-\d+\s*-\s*/i, '').replace(/-/g, ' ');
-    }
-
-    return doc.title ? doc : undefined;
+    return docs.parseDocumentContent(content, filePath);
   }
 
-  /**
-   * Parse a decision file from backlog/decisions/
-   */
   parseDecisionFile(filePath: string): BacklogDecision | undefined {
-    if (!fs.existsSync(filePath)) return undefined;
-    const content = fs.readFileSync(filePath, 'utf-8');
-    return this.parseDecisionContent(content, filePath);
+    return docs.parseDecisionFile(filePath);
   }
 
-  /**
-   * Parse decision content from markdown with YAML frontmatter
-   */
   parseDecisionContent(content: string, filePath: string): BacklogDecision | undefined {
-    const lines = content.split('\n');
-
-    // Extract ID from filename (decision-N pattern)
-    const filename = path.basename(filePath, '.md');
-    const idMatch = filename.match(/^(decision-\d+)/i);
-    const id = idMatch ? idMatch[1].toUpperCase() : filename;
-
-    const decision: BacklogDecision = {
-      id,
-      title: '',
-      filePath,
-    };
-
-    // Parse YAML frontmatter
-    let lineIndex = 0;
-    if (lines[0]?.trim() === '---') {
-      lineIndex = 1;
-      const frontmatterLines: string[] = [];
-      while (lineIndex < lines.length && lines[lineIndex]?.trim() !== '---') {
-        frontmatterLines.push(lines[lineIndex]);
-        lineIndex++;
-      }
-      lineIndex++; // Skip closing ---
-
-      try {
-        const fm = yaml.load(frontmatterLines.join('\n')) as Record<string, unknown> | null;
-        if (fm) {
-          if (fm.id) decision.id = String(fm.id).toUpperCase();
-          if (fm.title) decision.title = String(fm.title);
-          if (fm.date) decision.date = this.normalizeDateValue(fm.date);
-          if (fm.status) decision.status = String(fm.status).toLowerCase() as DecisionStatus;
-        }
-      } catch (error) {
-        console.error(
-          `[Backlog.md Parser] Error parsing decision frontmatter in ${filePath}:`,
-          error
-        );
-      }
-    }
-
-    // Parse body sections (Context, Decision, Consequences, Alternatives)
-    let currentSection = '';
-    const sections: Record<string, string[]> = {
-      context: [],
-      decision: [],
-      consequences: [],
-      alternatives: [],
-    };
-
-    // A section starts only on an exact `## Context|Decision|Consequences|Alternatives`
-    // line outside a code fence; any other heading is content of the current section.
-    let fence: string | undefined;
-    const preamble: string[] = [];
-    for (let i = lineIndex; i < lines.length; i++) {
-      const line = lines[i];
-      const trimmedLine = line.trim();
-
-      // A fence closes only on a bare run of its own char, at least as long.
-      const marker = /^(`{3,}|~{3,})/.exec(trimmedLine)?.[1];
-      if (fence) {
-        const closes = trimmedLine === marker && marker[0] === fence[0];
-        if (closes && marker.length >= fence.length) fence = undefined;
-      } else if (marker) {
-        fence = marker;
-      } else {
-        // Before the first section, a `# ` line is the title: taken when the
-        // frontmatter has none, skipped when it repeats it.
-        if (!currentSection && trimmedLine.startsWith('# ')) {
-          const heading = trimmedLine.replace(/^#\s+/, '');
-          if (!decision.title) decision.title = heading;
-          if (heading === decision.title) continue;
-        }
-
-        const heading = /^##\s+(context|decision|consequences|alternatives)$/i.exec(trimmedLine);
-        if (heading) {
-          currentSection = heading[1].toLowerCase();
-          continue;
-        }
-      }
-
-      (currentSection ? sections[currentSection] : preamble).push(line);
-    }
-
-    // Text before the first known section opens Context rather than being dropped.
-    decision.context =
-      [preamble, sections.context]
-        .map((part) => part.join('\n').trim())
-        .filter(Boolean)
-        .join('\n\n') || undefined;
-    decision.decision = sections.decision.join('\n').trim() || undefined;
-    decision.consequences = sections.consequences.join('\n').trim() || undefined;
-    decision.alternatives = sections.alternatives.join('\n').trim() || undefined;
-
-    // Fall back to filename-based title
-    if (!decision.title) {
-      decision.title = filename.replace(/^decision-\d+\s*-\s*/i, '').replace(/-/g, ' ');
-    }
-
-    return decision.title ? decision : undefined;
+    return docs.parseDecisionContent(content, filePath);
   }
 }

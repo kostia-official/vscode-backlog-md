@@ -24,7 +24,7 @@ interface OrdinalUpdate {
   ordinal: number;
 }
 
-const readOnlyText = (verb: string, task: Task) =>
+export const readOnlyText = (verb: string, task: Task) =>
   `Cannot ${verb}: ${task.id} is read-only from ${getReadOnlyTaskContext(task)}.`;
 
 function postFailed(host: BoardWriteHost, ids: string[], text: string): void {
@@ -128,6 +128,57 @@ export async function updateTaskStatus(
   host.post({ type: 'taskUpdateSuccess', taskId, status, ordinal });
   for (const u of written)
     host.post({ type: 'taskUpdateSuccess', taskId: u.taskId, ordinal: u.ordinal });
+}
+
+/** A field edit from the board (status or priority); other fields are ignored. */
+export async function updateTask(host: BoardWriteHost, taskId: string, fields: Partial<Task>) {
+  const task = await host.parser.getTask(taskId);
+  if (!task) {
+    host.post({
+      type: 'taskUpdateError',
+      taskId,
+      originalStatus: 'To Do',
+      message: `Task not found: ${taskId}`,
+    });
+    return;
+  }
+  if (isReadOnlyTask(task)) {
+    host.post({
+      type: 'taskUpdateError',
+      taskId,
+      originalStatus: task.status,
+      message: `Cannot update task: ${task.id} is read-only from ${getReadOnlyTaskContext(task)}.`,
+    });
+    return;
+  }
+
+  const updates: Partial<Task> = {};
+  if (typeof fields.status === 'string') {
+    updates.status = fields.status;
+  }
+  if (
+    fields.priority === 'high' ||
+    fields.priority === 'medium' ||
+    fields.priority === 'low' ||
+    fields.priority === undefined
+  ) {
+    updates.priority = fields.priority;
+  }
+
+  if (Object.keys(updates).length === 0) return;
+
+  try {
+    await host.writer.updateTask(taskId, updates, host.parser);
+    host.post({ type: 'taskUpdateSuccess', taskId });
+  } catch (error) {
+    console.error('Error updating task:', error);
+    host.post({
+      type: 'taskUpdateError',
+      taskId,
+      originalStatus: task.status,
+      message: 'Failed to update task',
+    });
+  }
 }
 
 async function runStatusCallback(parser: BacklogParser, task: Task, newStatus: string) {
