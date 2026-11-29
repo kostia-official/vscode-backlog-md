@@ -81,7 +81,7 @@ describe('buildBoardTasks', () => {
 });
 
 describe('diffBoard', () => {
-  it('returns only changed or new cards and the removed ids', () => {
+  it('returns only changed or new cards and the removed keys', () => {
     const first = buildBoardTasks(
       [task('A', 'Backlog'), task('B', 'Backlog'), task('C', 'Done')],
       opts()
@@ -93,8 +93,16 @@ describe('diffBoard', () => {
     );
     const diff = diffBoard(nextMap, second);
     expect(diff.upserts.map((c) => c.id)).toEqual(['B', 'D']);
-    expect(diff.removedIds).toEqual(['C']);
-    expect([...diff.nextMap.keys()]).toEqual(['A', 'B', 'D']);
+    expect(diff.removedKeys).toEqual(['/b/C.md']);
+    expect([...diff.nextMap.keys()]).toEqual(['/b/A.md', '/b/B.md', '/b/D.md']);
+  });
+
+  it('keeps two cards with one id from different branches apart', () => {
+    const local = task('A', 'Backlog');
+    const branch = task('A', 'Done', { filePath: '/branch/A.md', source: 'local-branch' });
+    const { upserts, nextMap } = diffBoard(new Map(), buildBoardTasks([local, branch], opts()));
+    expect(upserts).toHaveLength(2);
+    expect(nextMap.size).toBe(2);
   });
 
   it('reports nothing for an unchanged board', () => {
@@ -102,7 +110,7 @@ describe('diffBoard', () => {
     const { nextMap } = diffBoard(new Map(), cards);
     expect(diffBoard(nextMap, buildBoardTasks([task('A', 'Backlog')], opts()))).toMatchObject({
       upserts: [],
-      removedIds: [],
+      removedKeys: [],
     });
   });
 });

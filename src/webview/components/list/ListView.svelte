@@ -2,6 +2,7 @@
   import {
     isReadOnlyTask,
     getReadOnlyTaskContext,
+    boardKey,
     type Task,
     type Milestone,
     type TaskIdDisplayMode,
@@ -20,7 +21,7 @@
   import LabelChip from '../shared/LabelChip.svelte';
   import BugBadge from '../shared/BugBadge.svelte';
 
-  type TaskWithBlocks = Task & { blocksTaskIds?: string[] };
+  type TaskWithBlocks = import('../../../core/types').BoardTask;
 
   interface Props {
     tasks: TaskWithBlocks[];
@@ -88,10 +89,7 @@
     return null;
   }
 
-  function taskRowKey(task: TaskWithBlocks): string {
-    // filePath is unique across local and cross-branch task sources.
-    return task.filePath || `${task.id}:${task.source ?? 'local'}:${task.branch ?? ''}`;
-  }
+  const taskRowKey = boardKey;
 
   // Get unique milestones from tasks (for dropdown)
   let taskMilestones = $derived([...new Set(tasks.map((t) => t.milestone).filter(Boolean))] as string[]);

@@ -1,5 +1,5 @@
 import { computeSubtasks } from './BacklogParser';
-import type { BoardTask, Task } from './types';
+import { boardKey, type BoardTask, type Task } from './types';
 
 export interface BoardBuildOptions {
   doneStatus: string;
@@ -51,18 +51,19 @@ export function buildBoardTasks(tasks: Task[], opts: BoardBuildOptions): BoardTa
   });
 }
 
-/** Cards that differ from the last post (by JSON), ids no longer present, and the map to keep. */
+/** Cards that differ from the last post (by JSON), keys no longer present, and the map to keep. */
 export function diffBoard(
   prev: Map<string, string>,
   next: BoardTask[]
-): { upserts: BoardTask[]; removedIds: string[]; nextMap: Map<string, string> } {
+): { upserts: BoardTask[]; removedKeys: string[]; nextMap: Map<string, string> } {
   const nextMap = new Map<string, string>();
   const upserts: BoardTask[] = [];
   for (const card of next) {
     const json = JSON.stringify(card);
-    nextMap.set(card.id, json);
-    if (prev.get(card.id) !== json) upserts.push(card);
+    const key = boardKey(card);
+    nextMap.set(key, json);
+    if (prev.get(key) !== json) upserts.push(card);
   }
-  const removedIds = [...prev.keys()].filter((id) => !nextMap.has(id));
-  return { upserts, removedIds, nextMap };
+  const removedKeys = [...prev.keys()].filter((key) => !nextMap.has(key));
+  return { upserts, removedKeys, nextMap };
 }

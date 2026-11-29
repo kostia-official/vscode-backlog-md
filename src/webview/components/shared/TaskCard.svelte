@@ -5,6 +5,7 @@
     type Task,
     type TaskIdDisplayMode,
   } from '../../lib/types';
+  import type { BoardTask } from '../../../core/types';
   import { formatTaskIdForDisplay } from '../../lib/taskIdDisplay';
   import { selectOnFocus } from '../../lib/selectOnFocus';
   import PriorityIcon from './PriorityIcon.svelte';
@@ -12,12 +13,12 @@
   import BugBadge from './BugBadge.svelte';
 
   interface Props {
-    task: Task & { blocksTaskIds?: string[]; subtaskProgress?: { total: number; done: number } };
+    task: BoardTask;
     taskIdDisplay: TaskIdDisplayMode;
     isActiveEdited?: boolean;
     onSelectTask: (taskId: string, taskMeta?: Pick<Task, 'filePath' | 'source' | 'branch'>) => void;
     onOpenTask: (taskId: string, taskMeta?: Pick<Task, 'filePath' | 'source' | 'branch'>) => void;
-    onReadOnlyDragAttempt?: (task: Task) => void;
+    onReadOnlyDragAttempt?: (task: BoardTask) => void;
     ondragstart?: (e: DragEvent) => void;
     ondragend?: (e: DragEvent) => void;
   }
@@ -32,13 +33,6 @@
     ondragstart,
     ondragend,
   }: Props = $props();
-
-  let isSaving = $state(false);
-
-  // Expose saving state for parent to control
-  export function setSaving(saving: boolean) {
-    isSaving = saving;
-  }
 
   function handleClick() {
     onSelectTask(task.id, { filePath: task.filePath, source: task.source, branch: task.branch });
@@ -98,7 +92,6 @@
 
 <div
   class="task-card"
-  class:saving={isSaving}
   class:active-edited={isActiveEdited}
   class:readonly-task={isReadOnlyTask(task)}
   tabindex="0"

@@ -2,7 +2,7 @@
   import type { Task, Milestone, TaskIdDisplayMode } from '../../lib/types';
   import KanbanColumn from './KanbanColumn.svelte';
 
-  type TaskWithBlocks = Task & { blocksTaskIds?: string[] };
+  import type { BoardTask } from '../../../core/types';
 
   interface StatusColumn {
     status: string;
@@ -12,7 +12,7 @@
   interface Props {
     milestoneId: string | null;
     milestoneLabel: string;
-    tasks: TaskWithBlocks[];
+    tasks: BoardTask[];
     columns: StatusColumn[];
     collapsed: boolean;
     taskIdDisplay: TaskIdDisplayMode;
@@ -20,7 +20,7 @@
     onToggleCollapse: (milestone: string) => void;
     onSelectTask: (taskId: string, taskMeta?: Pick<Task, 'filePath' | 'source' | 'branch'>) => void;
     onOpenTask: (taskId: string, taskMeta?: Pick<Task, 'filePath' | 'source' | 'branch'>) => void;
-    onReadOnlyDragAttempt?: (task: Task) => void;
+    onReadOnlyDragAttempt?: (task: BoardTask) => void;
     onDrop: (taskId: string, newStatus: string, dropIndex: number, taskListElement: HTMLElement) => void;
   }
 

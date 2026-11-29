@@ -99,6 +99,11 @@ export function isReadOnlyTask(task?: Pick<Task, 'source' | 'branch'>): boolean 
   return task.source === 'remote' || task.source === 'local-branch';
 }
 
+/** A card's identity: cross-branch loads can hold the same id more than once, files are unique. */
+export function boardKey(task: Pick<Task, 'id' | 'filePath' | 'source' | 'branch'>): string {
+  return task.filePath || `${task.id}:${task.source ?? 'local'}:${task.branch ?? ''}`;
+}
+
 /**
  * Human-readable source context for read-only task messaging.
  */
@@ -286,7 +291,7 @@ export type DataSourceMode = 'local-only' | 'cross-branch';
  */
 export type ExtensionMessage =
   | { type: 'tasksUpdated'; tasks: BoardTask[]; perf?: boolean }
-  | { type: 'tasksPatched'; upserts: BoardTask[]; removedIds: string[]; perf?: boolean }
+  | { type: 'tasksPatched'; upserts: BoardTask[]; removedKeys: string[]; perf?: boolean }
   | { type: 'taskUpdated'; task: Task }
   | { type: 'milestonesUpdated'; milestones: Milestone[] }
   | { type: 'statusesUpdated'; statuses: string[] }

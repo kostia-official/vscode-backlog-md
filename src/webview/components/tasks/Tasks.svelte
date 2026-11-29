@@ -13,7 +13,8 @@
   import Toast from '../shared/Toast.svelte';
   import KeyboardShortcutsPopup from '../shared/KeyboardShortcutsPopup.svelte';
   import { onMount } from 'svelte';
-  type TaskWithBlocks = Task & { blocksTaskIds?: string[] };
+  import type { BoardTask } from '../../../core/types';
+  import { initialBoard, setDoneStatus, applyFull, applyPatch, setPending, clearPending, showMoreDone, visibleTasks } from '../../lib/boardState';
 
   interface StatusColumn {
     status: string;
@@ -22,7 +23,9 @@
 
   // State
   let activeTab = $state<TabMode>('kanban');
-  let tasks = $state<TaskWithBlocks[]>([]);
+  // Raw state replaced as a whole by the boardState functions; tasks are what the board shows
+  let board = $state.raw(initialBoard());
+  let tasks = $derived(visibleTasks(board));
   let columns = $state<StatusColumn[]>([
     { status: 'To Do', label: 'To Do' },
     { status: 'In Progress', label: 'In Progress' },
@@ -79,6 +82,7 @@
           status,
           label: status,
         }));
+        board = setDoneStatus(board, message.statuses);
         break;
 
       case 'milestonesUpdated':
@@ -86,7 +90,12 @@
         break;
 
       case 'tasksUpdated':
-        tasks = message.tasks;
+        board = applyFull(board, message.tasks);
+        noBacklog = false;
+        break;
+
+      case 'tasksPatched':
+        board = applyPatch(board, message.upserts, message.removedKeys);
         noBacklog = false;
         break;
 
@@ -109,30 +118,11 @@
         }
         break;
 
-      case 'taskUpdateSuccess': {
-        // Remove saving state from card
-        const card = document.querySelector(`[data-task-id="${message.taskId}"]`);
-        if (card) {
-          card.classList.remove('saving');
-        }
-        break;
-      }
-
-      case 'taskUpdateError': {
-        const card = document.querySelector(`[data-task-id="${message.taskId}"]`);
-        if (card) {
-          card.classList.remove('saving');
-          // Move back to original column
-          const origList = document.querySelector(
-            `.task-list[data-status="${message.originalStatus}"]`
-          );
-          if (origList) {
-            origList.appendChild(card);
-          }
-        }
+      // Success keeps the drop pending: the patch with the new order may still be on its way
+      case 'taskUpdateError':
+        board = clearPending(board, [message.taskId]);
         showToast(message.message || 'Failed to update task');
         break;
-      }
 
       case 'noBacklogFolder':
         noBacklog = true;
@@ -360,14 +350,7 @@
   }
 
   function handleReorderTasks(updates: Array<{ taskId: string; ordinal: number }>) {
-    // Mark cards as saving
-    for (const update of updates) {
-      const card = document.querySelector(`[data-task-id="${update.taskId}"]`);
-      if (card) {
-        card.classList.add('saving');
-        (card as HTMLElement).dataset.ordinal = String(update.ordinal);
-      }
-    }
+    board = setPending(board, updates);
     vscode.postMessage({ type: 'reorderTasks', updates });
   }
 
@@ -377,27 +360,7 @@
     ordinal: number | undefined,
     additionalUpdates: Array<{ taskId: string; ordinal: number }>
   ) {
-    // Mark card as saving
-    const card = document.querySelector(`[data-task-id="${taskId}"]`);
-    if (card) {
-      card.classList.add('saving');
-      const task = tasks.find((t) => t.id === taskId);
-      if (task) {
-        (card as HTMLElement).dataset.originalStatus = task.status;
-      }
-      if (ordinal !== undefined) {
-        (card as HTMLElement).dataset.ordinal = String(ordinal);
-      }
-    }
-
-    // Update additional cards
-    for (const update of additionalUpdates) {
-      const c = document.querySelector(`[data-task-id="${update.taskId}"]`);
-      if (c) {
-        (c as HTMLElement).dataset.ordinal = String(update.ordinal);
-      }
-    }
-
+    board = setPending(board, [{ taskId, status, ordinal }, ...additionalUpdates]);
     vscode.postMessage({
       type: 'updateTaskStatus',
       taskId,
@@ -443,7 +406,7 @@
   }
 
 
-  function handleReadOnlyDragAttempt(task: TaskWithBlocks) {
+  function handleReadOnlyDragAttempt(task: BoardTask) {
     showToast(`Cannot reorder task: ${task.id} is read-only from ${getReadOnlyTaskContext(task)}.`);
   }
 </script>
@@ -510,6 +473,8 @@
         {taskIdDisplay}
         {activeEditedTaskId}
         {selectedLabels}
+        doneShown={board.doneShown}
+        onShowMoreDone={() => (board = showMoreDone(board))}
         onSelectTask={handleSelectTask}
         onOpenTask={handleOpenTask}
         onToggleColumnCollapse={handleToggleColumnCollapse}

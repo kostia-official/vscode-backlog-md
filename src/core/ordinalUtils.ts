@@ -193,6 +193,9 @@ export function sortCardsByOrdinal(cards: CardData[]): CardData[] {
   return [...cards].sort(compareByOrdinal);
 }
 
+/** A done or complete column is ordered by date, not by ordinal. */
+export const isDateSortedStatus = (status: string): boolean => /done|complete/i.test(status);
+
 /**
  * Order for a done column: newest first by done date, else by updated date.
  * Tasks with neither date go last, by ID.

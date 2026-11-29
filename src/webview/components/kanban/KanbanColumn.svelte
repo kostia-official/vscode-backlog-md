@@ -1,14 +1,27 @@
+<script lang="ts" module>
+  // The card being dragged, for when a re-render dropped its `.dragging` class
+  let draggedTaskId: string | null = null;
+</script>
+
 <script lang="ts">
   import { isReadOnlyTask, type Task, type TaskIdDisplayMode } from '../../lib/types';
+  import type { BoardTask } from '../../../core/types';
   import TaskCard from '../shared/TaskCard.svelte';
-  import { sortCardsByOrdinal, compareDoneNewestFirst, type CardData } from '../../../core/ordinalUtils';
-
-  type TaskWithBlocks = Task & { blocksTaskIds?: string[] };
+  import { DONE_PAGE } from '../../lib/boardState';
+  import {
+    sortCardsByOrdinal,
+    compareDoneNewestFirst,
+    isDateSortedStatus,
+    type CardData,
+  } from '../../../core/ordinalUtils';
 
   interface Props {
     status: string;
     label: string;
-    tasks: TaskWithBlocks[];
+    tasks: BoardTask[];
+    /** Set on the flat Done column only: how many of its newest cards to render. */
+    doneShown?: number;
+    onShowMoreDone?: () => void;
     taskIdDisplay: TaskIdDisplayMode;
     activeEditedTaskId?: string | null;
     collapsed: boolean;
@@ -17,7 +30,7 @@
     onToggleCollapse: (status: string) => void;
     onSelectTask: (taskId: string, taskMeta?: Pick<Task, 'filePath' | 'source' | 'branch'>) => void;
     onOpenTask: (taskId: string, taskMeta?: Pick<Task, 'filePath' | 'source' | 'branch'>) => void;
-    onReadOnlyDragAttempt?: (task: Task) => void;
+    onReadOnlyDragAttempt?: (task: BoardTask) => void;
     onDrop: (taskId: string, newStatus: string, dropIndex: number, taskListElement: HTMLElement) => void;
   }
 
@@ -25,6 +38,8 @@
     status,
     label,
     tasks,
+    doneShown,
+    onShowMoreDone,
     taskIdDisplay,
     activeEditedTaskId = null,
     collapsed,
@@ -40,19 +55,27 @@
   let dropIndicatorIndex = $state<number | null>(null);
 
   // Detect "done"/"complete" columns for special sorting
-  let isDoneColumn = $derived(/done|complete/i.test(status));
+  let isDoneColumn = $derived(isDateSortedStatus(status));
 
   // Sort tasks: done/complete columns newest done first, others by ordinal
   let sortedTasks = $derived.by(() => {
     if (isDoneColumn) return [...tasks].sort(compareDoneNewestFirst);
+    const byId = new Map(tasks.map((t) => [t.id, t]));
     const cardData: CardData[] = tasks.map((t) => ({
       taskId: t.id,
       ordinal: t.ordinal,
       priority: t.priority,
     }));
-    const sortedData = sortCardsByOrdinal(cardData);
-    return sortedData.map((cd) => tasks.find((t) => t.id === cd.taskId)!);
+    return sortCardsByOrdinal(cardData).map((cd) => byId.get(cd.taskId)!);
   });
+  let renderedTasks = $derived(doneShown === undefined ? sortedTasks : sortedTasks.slice(0, doneShown));
+  let hiddenCount = $derived(sortedTasks.length - renderedTasks.length);
+
+  function findDraggedCard(taskId?: string | null): HTMLElement | null {
+    const id = taskId || draggedTaskId;
+    const dragging = document.querySelector('.task-card.dragging');
+    return (dragging ?? (id ? document.querySelector(`.task-card[data-task-id="${CSS.escape(id)}"]`) : null)) as HTMLElement | null;
+  }
 
   function handleHeaderClick(e: MouseEvent) {
     // Don't collapse when clicking on task cards
@@ -66,13 +89,13 @@
       e.dataTransfer.dropEffect = 'move';
     }
 
-    const draggingCard = document.querySelector('.task-card.dragging');
+    const draggingCard = findDraggedCard();
     if (!draggingCard) return;
     const taskListElement = e.currentTarget as HTMLElement | null;
     if (!taskListElement) return;
 
-    const dropTarget = getDropTarget(taskListElement, e, draggingCard as HTMLElement);
-    dropIndicatorIndex = getDropIndex(taskListElement, dropTarget);
+    const dropTarget = getDropTarget(taskListElement, e, draggingCard);
+    dropIndicatorIndex = dropTarget ? getDropIndex(taskListElement, dropTarget, draggingCard) : renderedTasks.length;
   }
 
   function handleDragLeave(e: DragEvent) {
@@ -97,11 +120,12 @@
       return;
     }
 
-    const draggingCard = document.querySelector('.task-card.dragging');
+    const draggingCard = findDraggedCard(taskId);
+    draggedTaskId = null;
     if (!draggingCard) return;
 
-    const dropTarget = getDropTarget(taskListElement, e, draggingCard as HTMLElement);
-    const dropIndex = getDropIndex(taskListElement, dropTarget);
+    const dropTarget = getDropTarget(taskListElement, e, draggingCard);
+    const dropIndex = getDropIndex(taskListElement, dropTarget, draggingCard);
 
     onDrop(taskId, status, dropIndex, taskListElement);
   }
@@ -122,10 +146,10 @@
     );
   }
 
-  function getDropIndex(taskListElement: HTMLElement, dropTarget: HTMLElement | null): number {
-    if (!dropTarget) return sortedTasks.length;
-    const cards = [...taskListElement.querySelectorAll('.task-card:not(.dragging)')];
-    return cards.indexOf(dropTarget);
+  /** The drop position among the rendered cards other than the dragged one. */
+  function getDropIndex(taskListElement: HTMLElement, dropTarget: HTMLElement | null, draggedCard: HTMLElement): number {
+    const cards = [...taskListElement.querySelectorAll('.task-card:not(.dragging)')].filter((c) => c !== draggedCard);
+    return dropTarget ? cards.indexOf(dropTarget) : cards.length;
   }
 
   function clearDropIndicators() {
@@ -170,14 +194,26 @@
     ondrop={handleDrop}
     role="list"
   >
-    {#each sortedTasks as task, index (task.id)}
+    {#each renderedTasks as task, index (task.id)}
       {#if dropIndicatorIndex === index}
         <div class="drop-indicator"></div>
       {/if}
-      <TaskCard {task} {taskIdDisplay} isActiveEdited={activeEditedTaskId === task.id} {onSelectTask} {onOpenTask} {onReadOnlyDragAttempt} />
+      <TaskCard {task} {taskIdDisplay} isActiveEdited={activeEditedTaskId === task.id} {onSelectTask} {onOpenTask} {onReadOnlyDragAttempt} ondragstart={() => (draggedTaskId = task.id)} />
     {/each}
-    {#if dropIndicatorIndex === sortedTasks.length}
+    {#if dropIndicatorIndex === renderedTasks.length}
       <div class="drop-indicator"></div>
+    {/if}
+    {#if hiddenCount > 0}
+      <button type="button" class="grouping-btn done-show-more" data-testid="done-show-more" onclick={() => onShowMoreDone?.()}>
+        {hiddenCount >= DONE_PAGE ? `Show ${DONE_PAGE} more (${hiddenCount} hidden)` : `Show ${hiddenCount} more`}
+      </button>
     {/if}
   </div>
 </div>
+
+<style>
+  .done-show-more {
+    width: 100%;
+    margin-top: 4px;
+  }
+</style>
