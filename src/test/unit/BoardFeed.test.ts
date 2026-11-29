@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
-import { BoardFeed, type BoardMode } from '../../providers/BoardFeed';
+import { BoardFeed } from '../../providers/BoardFeed';
 import type { BacklogParser } from '../../core/BacklogParser';
 import type { ExtensionMessage, Task } from '../../core/types';
+import type { TasksViewMode } from '../../providers/TasksController';
 
 const task = (n: number, extra: Partial<Task> = {}): Task => ({
   id: `T-${n}`,
@@ -21,11 +22,11 @@ const task = (n: number, extra: Partial<Task> = {}): Task => ({
   ...extra,
 });
 
-function setup(initial: Task[], mode: BoardMode = 'kanban') {
+function setup(initial: Task[], mode: TasksViewMode = 'kanban') {
   let tasks = initial;
   let gate: Promise<void> | null = null;
   const posted: ExtensionMessage[] = [];
-  const state = { mode };
+  const state: { mode: TasksViewMode; ready: boolean } = { mode, ready: true };
   const read = (list: () => Task[]) =>
     vi.fn(async () => {
       const snapshot = list();
@@ -43,6 +44,7 @@ function setup(initial: Task[], mode: BoardMode = 'kanban') {
   } as unknown as BacklogParser;
   const feed = new BoardFeed({
     parser: () => parser,
+    ready: () => state.ready,
     mode: () => state.mode,
     crossBranch: () => false,
     post: (m) => posted.push(m),
@@ -155,6 +157,53 @@ describe('BoardFeed', () => {
     await t.feed.load();
     await t.feed.load({ full: true });
     expect(t.of('tasksUpdated')).toHaveLength(3);
+  });
+
+  it('a full request made while a load reads still posts the whole board', async () => {
+    const t = setup([task(1)]);
+    await t.feed.load();
+    const release = t.hold();
+    const first = t.feed.load();
+    await vi.waitFor(() => expect(t.parser.getTasks).toHaveBeenCalledTimes(2));
+    const full = t.feed.load({ full: true });
+    release();
+    await Promise.all([first, full]);
+    expect(t.of('tasksUpdated')).toHaveLength(2);
+  });
+
+  it('reset() while a load reads makes that load post the whole board', async () => {
+    const t = setup([task(1)]);
+    await t.feed.load();
+    t.posted.length = 0;
+    const release = t.hold();
+    const first = t.feed.load();
+    await vi.waitFor(() => expect(t.parser.getTasks).toHaveBeenCalledTimes(2));
+    t.feed.reset();
+    const next = t.feed.load();
+    release();
+    await Promise.all([first, next]);
+    expect(t.of('tasksUpdated')).toHaveLength(1);
+    expect(t.of('tasksPatched')).toHaveLength(0);
+  });
+
+  it.each(['dashboard', 'docs', 'decisions'] as const)(
+    'a load or write in %s mode reads and posts nothing',
+    async (mode) => {
+      const t = setup([task(1)], mode);
+      await t.feed.noteWrite();
+      expect(t.parser.getTasks).not.toHaveBeenCalled();
+      expect(t.posted).toEqual([]);
+    }
+  );
+
+  it('a load with no webview ready posts nothing, so the next load is full', async () => {
+    const t = setup([task(1)]);
+    t.state.ready = false;
+    await t.feed.load();
+    expect(t.posted).toEqual([]);
+    t.state.ready = true;
+    await t.feed.load();
+    expect(t.of('tasksUpdated')).toHaveLength(1);
   });
 
   it('a load in another mode than the last post is full', async () => {

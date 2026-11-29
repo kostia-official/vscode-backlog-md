@@ -119,7 +119,7 @@
 
       // Success keeps the drop shown until the next server data, which then wins
       case 'taskUpdateSuccess':
-        board = confirmPending(board, [message.taskId]);
+        board = confirmPending(board, message.taskId, message);
         break;
 
       case 'taskUpdateError':

@@ -296,7 +296,8 @@ export type ExtensionMessage =
   | { type: 'milestonesUpdated'; milestones: Milestone[] }
   | { type: 'statusesUpdated'; statuses: string[] }
   | { type: 'viewModeChanged'; viewMode: 'kanban' | 'list' }
-  | { type: 'taskUpdateSuccess'; taskId: string }
+  /** What was written, so the webview confirms only the drop that asked for it. */
+  | { type: 'taskUpdateSuccess'; taskId: string; status?: string; ordinal?: number }
   | { type: 'taskUpdateError'; taskId: string; originalStatus?: TaskStatus; message: string }
   | { type: 'noBacklogFolder' }
   | { type: 'error'; message: string }

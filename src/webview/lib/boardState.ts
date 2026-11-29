@@ -125,11 +125,21 @@ export function clearPending(state: BoardState, ids: string[]): BoardState {
   return { ...state, pending };
 }
 
-/** The host wrote the drop: the next server data for it wins, matching or not. */
-export function confirmPending(state: BoardState, ids: string[]): BoardState {
-  const drops = dropsOf(state, ids);
+/**
+ * The host wrote `written` for this id: its drop's next server data wins, matching or not.
+ * A success for an earlier write of the same card (other values) confirms nothing.
+ */
+export function confirmPending(
+  state: BoardState,
+  taskId: string,
+  written: { status?: string; ordinal?: number } = {}
+): BoardState {
+  const p = state.pending.get(taskId);
+  if (!p) return state;
+  if (written.status !== undefined && !same(written.status, p.status)) return state;
+  if (written.ordinal !== undefined && written.ordinal !== p.ordinal) return state;
   const pending = new Map(
-    [...state.pending].map(([id, p]) => [id, drops.has(p.drop) ? { ...p, confirmed: true } : p])
+    [...state.pending].map(([id, e]) => [id, e.drop === p.drop ? { ...e, confirmed: true } : e])
   );
   return { ...state, pending };
 }

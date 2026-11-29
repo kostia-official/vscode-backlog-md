@@ -2,12 +2,16 @@ import type { BacklogParser } from '../core/BacklogParser';
 import type { ExtensionMessage, Task } from '../core/types';
 import { buildBoardTasks, diffBoard } from '../core/boardPayload';
 import { perfEnabled, perfLog } from '../core/perfLog';
+import type { TasksViewMode } from './TasksController';
 
 export type BoardMode = 'kanban' | 'list' | 'drafts' | 'archived';
+const BOARD_MODES: readonly TasksViewMode[] = ['kanban', 'list', 'drafts', 'archived'];
 
 export interface BoardFeedDeps {
   parser(): BacklogParser | undefined;
-  mode(): BoardMode;
+  /** False while no webview listens: a load then posts nothing and records nothing. */
+  ready(): boolean;
+  mode(): TasksViewMode;
   crossBranch(): boolean;
   post(message: ExtensionMessage): void;
   /** Posts the controller's side messages through `side`, before the tasks are read. */
@@ -80,9 +84,13 @@ export class BoardFeed {
     for (;;) {
       const seq = this.writeSeq;
       const start = performance.now();
-      const mode = this.deps.mode();
-      const full = this.forceFull || this.profile !== mode;
-      const side = (message: ExtensionMessage) => this.side(message, full);
+      const viewMode = this.deps.mode();
+      if (!this.deps.ready() || !BOARD_MODES.includes(viewMode)) return;
+      const mode = viewMode as BoardMode;
+      // Decided after the reads, so a reset() or a full request made meanwhile still counts.
+      const decided: { full?: boolean } = {};
+      const side = (message: ExtensionMessage) =>
+        this.side(message, decided.full ?? (this.forceFull || this.profile !== mode));
       await this.deps.before(side);
       const [tasks, statuses, milestones, draftCount, completed, archived] = await Promise.all([
         this.loader(parser, mode),
@@ -92,7 +100,9 @@ export class BoardFeed {
         parser.getCompletedTasks(),
         parser.getArchivedTasks(),
       ]);
-      if (seq !== this.writeSeq) continue;
+      if (seq !== this.writeSeq || this.deps.mode() !== mode) continue;
+      const full = (decided.full = this.forceFull || this.profile !== mode);
+      this.forceFull = false;
 
       const cards = buildBoardTasks(tasks, {
         doneStatus: statuses[statuses.length - 1] ?? 'Done',
@@ -102,7 +112,6 @@ export class BoardFeed {
       });
       side({ type: 'statusesUpdated', statuses });
       side({ type: 'milestonesUpdated', milestones });
-      this.forceFull = false;
       this.profile = mode;
       this.postCards(cards, full, start);
       this.deps.after();

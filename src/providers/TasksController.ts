@@ -10,16 +10,15 @@ import {
   isReadOnlyTask,
   getReadOnlyTaskContext,
 } from '../core/types';
-import * as fs from 'fs';
 import { BacklogParser } from '../core/BacklogParser';
 import { BacklogWriter } from '../core/BacklogWriter';
 import { TaskDetailProvider } from './TaskDetailProvider';
-import { StatusCallbackRunner } from '../core/StatusCallbackRunner';
 import { detectIntegration } from '../core/AgentIntegrationDetector';
 import { BacklogCli } from '../core/BacklogCli';
 import { lastSevenDays } from '../core/recentActivity';
 import { perfLog } from '../core/perfLog';
 import { BoardFeed, type BoardMode } from './BoardFeed';
+import { reorderTasks, updateTaskStatus, type BoardWriteHost } from './boardWrites';
 
 export type TasksViewMode =
   | 'kanban'
@@ -81,7 +80,8 @@ export class TasksController {
   private onSelectTask?: (taskRef: TaskSelectionRef) => void | Promise<void>;
   private readonly feed = new BoardFeed({
     parser: () => this.parser,
-    mode: () => this.viewMode as BoardMode,
+    ready: () => this.host.isReady(),
+    mode: () => this.viewMode,
     crossBranch: () => this.dataSourceMode === 'cross-branch',
     post: (message) => this.host.postMessage(message),
     before: (side) => this.postBoardState(side),
@@ -303,57 +303,8 @@ export class TasksController {
 
       case 'updateTaskStatus': {
         if (!this.parser) break;
-        const taskId = message.taskId;
-        // Get original status before update for rollback
-        const task = await this.parser.getTask(taskId);
-        if (task && isReadOnlyTask(task)) {
-          this.host.postMessage({
-            type: 'taskUpdateError',
-            taskId,
-            originalStatus: task.status,
-            message: `Cannot update status: ${task.id} is read-only from ${getReadOnlyTaskContext(task)}.`,
-          });
-          break;
-        }
-        const originalStatus = task?.status || 'To Do';
-
-        try {
-          // Update status and optionally ordinal (for cross-column drops with position)
-          const updates: Partial<Task> = { status: message.status };
-          if (message.ordinal !== undefined) {
-            updates.ordinal = message.ordinal;
-          }
-          await this.writer.updateTask(taskId, updates, this.parser);
-
-          // Run status change callback
-          if (task && this.parser) {
-            const config = await this.parser.getConfig();
-            const backlogPath = this.parser.getBacklogPath();
-            const taskContent = task.filePath ? fs.readFileSync(task.filePath, 'utf-8') : '';
-            const taskFm = taskContent.match(/onStatusChange:\s*(.+)/);
-            const taskCallback = taskFm?.[1]?.trim().replace(/^['"]|['"]$/g, '');
-            await StatusCallbackRunner.run(backlogPath, taskCallback, config.on_status_change, {
-              taskId,
-              oldStatus: originalStatus,
-              newStatus: message.status,
-              taskTitle: task.title,
-            });
-          }
-
-          // Also update any additional cards that needed ordinals assigned
-          if (message.additionalOrdinalUpdates && message.additionalOrdinalUpdates.length > 0) {
-            for (const update of message.additionalOrdinalUpdates) {
-              await this.writer.updateTask(update.taskId, { ordinal: update.ordinal }, this.parser);
-            }
-          }
-
-          void this.feed.noteWrite();
-          this.host.postMessage({ type: 'taskUpdateSuccess', taskId });
-        } catch (error) {
-          console.error('Error updating task status:', error);
-          const ids = [taskId, ...(message.additionalOrdinalUpdates ?? []).map((u) => u.taskId)];
-          this.postWriteFailed(ids, `Failed to move ${taskId} to ${message.status}`);
-        }
+        const { taskId, status, ordinal, additionalOrdinalUpdates } = message;
+        await updateTaskStatus(this.writeHost(), taskId, status, ordinal, additionalOrdinalUpdates);
         break;
       }
 
@@ -412,67 +363,15 @@ export class TasksController {
 
       case 'reorderTask': {
         if (!this.parser) break;
-        const taskId = message.taskId;
-        const task = await this.parser.getTask(taskId);
-        if (task && isReadOnlyTask(task)) {
-          this.host.postMessage({
-            type: 'taskUpdateError',
-            taskId,
-            originalStatus: task.status,
-            message: `Cannot reorder task: ${task.id} is read-only from ${getReadOnlyTaskContext(task)}.`,
-          });
-          break;
-        }
-        try {
-          await this.writer.updateTask(taskId, { ordinal: message.ordinal }, this.parser);
-          void this.feed.noteWrite();
-          this.host.postMessage({ type: 'taskUpdateSuccess', taskId });
-        } catch (error) {
-          console.error('Error reordering task:', error);
-          this.postWriteFailed([taskId], `Failed to reorder ${taskId}`);
-        }
+        await reorderTasks(this.writeHost(), [
+          { taskId: message.taskId, ordinal: message.ordinal },
+        ]);
         break;
       }
 
       case 'reorderTasks': {
         if (!this.parser) break;
-        const readonlyTasks: Task[] = [];
-        for (const update of message.updates) {
-          const task = await this.parser.getTask(update.taskId);
-          if (task && isReadOnlyTask(task)) {
-            readonlyTasks.push(task);
-          }
-        }
-        if (readonlyTasks.length > 0) {
-          for (const task of readonlyTasks) {
-            this.host.postMessage({
-              type: 'taskUpdateError',
-              taskId: task.id,
-              originalStatus: task.status,
-              message: `Cannot reorder task: ${task.id} is read-only from ${getReadOnlyTaskContext(task)}.`,
-            });
-          }
-          for (const update of message.updates) {
-            if (!readonlyTasks.some((t) => t.id === update.taskId)) {
-              this.host.postMessage({ type: 'taskUpdateSuccess', taskId: update.taskId });
-            }
-          }
-          break;
-        }
-        try {
-          // Update all tasks with new ordinals
-          for (const update of message.updates) {
-            await this.writer.updateTask(update.taskId, { ordinal: update.ordinal }, this.parser);
-          }
-          void this.feed.noteWrite();
-          for (const update of message.updates) {
-            this.host.postMessage({ type: 'taskUpdateSuccess', taskId: update.taskId });
-          }
-        } catch (error) {
-          console.error('Error reordering tasks:', error);
-          const ids = message.updates.map((u) => u.taskId);
-          this.postWriteFailed(ids, `Failed to reorder ${ids[0]}`);
-        }
+        await reorderTasks(this.writeHost(), message.updates);
         break;
       }
 
@@ -738,12 +637,14 @@ export class TasksController {
     }
   }
 
-  /** A drop's write failed: every id of it goes back; a partial write still reaches the board. */
-  private postWriteFailed(ids: string[], text: string): void {
-    void this.feed.noteWrite();
-    for (const taskId of ids) {
-      this.host.postMessage({ type: 'taskUpdateError', taskId, message: text });
-    }
+  private writeHost(): BoardWriteHost {
+    return {
+      parser: this.parser!,
+      writer: this.writer,
+      post: (message) => this.host.postMessage(message),
+      noteWrite: () => void this.feed.noteWrite(),
+      showError: (text) => void vscode.window.showErrorMessage(text),
+    };
   }
 
   /**

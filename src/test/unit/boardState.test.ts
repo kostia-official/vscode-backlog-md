@@ -91,10 +91,21 @@ describe('boardState', () => {
     let s = setPending(board([card('A', 'Backlog')]), [{ taskId: 'A', status: 'In Progress' }]);
     s = applyPatch(s, [card('A', 'Backlog', { title: 'x' })], []);
     expect(shown(s, 'A').status).toBe('In Progress');
-    s = confirmPending(s, ['A']);
+    s = confirmPending(s, 'A', { status: 'In Progress' });
     s = applyPatch(s, [card('A', 'Done')], []);
     expect(shown(s, 'A').status).toBe('Done');
     expect(s.pending.size).toBe(0);
+  });
+
+  it('the success of an earlier write of a card does not confirm its later drop', () => {
+    let s = board([card('A', 'Backlog', { ordinal: 1 }), card('B', 'Backlog', { ordinal: 2 })]);
+    s = setPending(s, [{ taskId: 'A', ordinal: 3 }]);
+    s = setPending(s, [{ taskId: 'A', ordinal: 0 }]);
+    s = confirmPending(s, 'A', { ordinal: 3 });
+    s = applyPatch(s, [card('A', 'Backlog', { ordinal: 3 })], []);
+    expect(shown(s, 'A').ordinal).toBe(0);
+    s = confirmPending(s, 'A', { ordinal: 0 });
+    expect(s.pending.get('A')?.confirmed).toBe(true);
   });
 
   it('a failure for one card of a drop undoes every card of that drop', () => {
