@@ -18,8 +18,8 @@ import { StatusCallbackRunner } from '../core/StatusCallbackRunner';
 import { detectIntegration } from '../core/AgentIntegrationDetector';
 import { BacklogCli } from '../core/BacklogCli';
 import { lastSevenDays } from '../core/recentActivity';
-import { perfEnabled, perfLog } from '../core/perfLog';
-import { buildBoardTasks } from '../core/boardPayload';
+import { perfLog } from '../core/perfLog';
+import { BoardFeed, type BoardMode } from './BoardFeed';
 
 export type TasksViewMode =
   | 'kanban'
@@ -79,6 +79,17 @@ export class TasksController {
   private readonly writer = new BacklogWriter();
   private workspaceRoot: string | undefined;
   private onSelectTask?: (taskRef: TaskSelectionRef) => void | Promise<void>;
+  private readonly feed = new BoardFeed({
+    parser: () => this.parser,
+    mode: () => this.viewMode as BoardMode,
+    crossBranch: () => this.dataSourceMode === 'cross-branch',
+    post: (message) => this.host.postMessage(message),
+    before: (side) => this.postBoardState(side),
+    after: () => {
+      if (this.pendingLabel)
+        this.host.postMessage({ type: 'setLabelFilter', label: this.pendingLabel });
+    },
+  });
 
   constructor(
     private readonly host: TasksHost,
@@ -174,11 +185,16 @@ export class TasksController {
     }
   }
 
+  /** A new webview: the next board load posts everything. */
+  resetFeed(): void {
+    this.feed.reset();
+  }
+
   /**
-   * Refresh the board with current data.
+   * Refresh the board: `full` posts the whole board (the webview asked), else only what changed.
    * Uses cross-branch loading when configured.
    */
-  async refresh(): Promise<void> {
+  async refresh(opts: { full?: boolean } = {}): Promise<void> {
     if (!this.host.isReady()) return;
 
     if (!this.parser) {
@@ -192,119 +208,45 @@ export class TasksController {
     }
 
     try {
-      // Determine which tasks to load based on mode
-      if (this.viewMode === 'dashboard') {
-        await this.refreshDashboard();
-        return;
-      }
-
-      if (this.viewMode === 'docs') {
-        await this.refreshDocuments();
-        return;
-      }
-
-      if (this.viewMode === 'decisions') {
-        await this.refreshDecisions();
-        return;
-      }
-
-      // Read config for project name and cross-branch mode
-      const config = await this.parser.getConfig();
-      this.host.postMessage({
-        type: 'configUpdated',
-        config: { projectName: config.project_name, labels: config.labels ?? [] },
-      });
-      this.host.postMessage({ type: 'settingsUpdated', settings: this.getTasksViewSettings() });
-
-      // Activate cross-branch mode from config
-      if (config.check_active_branches) {
-        this.dataSourceMode = 'cross-branch';
-      }
-
-      const loadStart = performance.now();
-      let taskLoader: Promise<Task[]>;
-      if (this.viewMode === 'archived') {
-        taskLoader = this.parser.getArchivedTasks();
-      } else if (this.viewMode === 'drafts') {
-        taskLoader = this.parser.getDrafts();
-      } else if (this.dataSourceMode === 'cross-branch') {
-        taskLoader = this.parser.getTasksWithCrossBranch();
-      } else {
-        taskLoader = this.parser.getTasks();
-      }
-
-      const [tasks, statuses, milestones, draftCountFromFolder, completedTasks, archivedTasks] =
-        await Promise.all([
-          taskLoader,
-          this.parser.getStatuses(),
-          this.parser.getMilestones(),
-          this.viewMode !== 'drafts'
-            ? this.parser.getDrafts().then((d) => d.length)
-            : Promise.resolve(0),
-          this.parser.getCompletedTasks(),
-          this.parser.getArchivedTasks(),
-        ]);
-
-      // The last configured status is treated as the "done" status
-      const doneStatus = statuses.length > 0 ? statuses[statuses.length - 1] : 'Done';
-      const tasksWithBlocks = buildBoardTasks(tasks, {
-        doneStatus,
-        completedIds: new Set(completedTasks.map((task) => task.id)),
-        archivedIds: new Set(archivedTasks.map((task) => task.id)),
-        withDescription: true,
-      });
-
-      // Send initial state along with data
-      this.host.postMessage({ type: 'activeTabChanged', tab: this.viewMode });
-      // Backward compatibility: also send legacy messages
-      this.host.postMessage({
-        type: 'draftsModeChanged',
-        enabled: this.viewMode === 'drafts',
-      });
-      this.host.postMessage({
-        type: 'viewModeChanged',
-        viewMode:
-          this.viewMode === 'drafts' || this.viewMode === 'archived' ? 'list' : this.viewMode,
-      });
-      this.host.postMessage({
-        type: 'columnCollapseChanged',
-        collapsedColumns: Array.from(this.collapsedColumns),
-      });
-      this.host.postMessage({
-        type: 'milestoneCollapseChanged',
-        collapsedMilestones: Array.from(this.collapsedMilestones),
-      });
-      this.host.postMessage({ type: 'milestoneGroupingChanged', enabled: this.milestoneGrouping });
-      this.host.postMessage({ type: 'statusesUpdated', statuses });
-      this.host.postMessage({ type: 'milestonesUpdated', milestones });
-      const perf = perfEnabled();
-      this.host.postMessage({
-        type: 'tasksUpdated',
-        tasks: tasksWithBlocks,
-        ...(perf && { perf }),
-      });
-      if (perf) {
-        const ms = performance.now() - loadStart;
-        const bytes = Buffer.byteLength(JSON.stringify(tasksWithBlocks));
-        perfLog('load', { kind: 'full', ms, bytes, cards: tasksWithBlocks.length });
-      }
-      if (this.pendingLabel) {
-        this.host.postMessage({ type: 'setLabelFilter', label: this.pendingLabel });
-      }
-
-      // Send draft count for tab badge
-      const draftCount = this.viewMode === 'drafts' ? tasks.length : draftCountFromFolder;
-      this.host.postMessage({ type: 'draftCountUpdated', count: draftCount });
+      if (this.viewMode === 'dashboard') return await this.refreshDashboard();
+      if (this.viewMode === 'docs') return await this.refreshDocuments();
+      if (this.viewMode === 'decisions') return await this.refreshDecisions();
     } catch (error) {
       console.error('[Backlog.md] Error refreshing Tasks view:', error);
       this.host.postMessage({ type: 'error', message: 'Failed to load tasks' });
+      return;
     }
+    await this.feed.load(opts);
+  }
+
+  /** Config, settings and view state, sent before each board load (only changes on a patch load). */
+  private async postBoardState(side: (message: ExtensionMessage) => void): Promise<void> {
+    const config = await this.parser!.getConfig();
+    side({
+      type: 'configUpdated',
+      config: { projectName: config.project_name, labels: config.labels ?? [] },
+    });
+    side({ type: 'settingsUpdated', settings: this.getTasksViewSettings() });
+    if (config.check_active_branches) this.dataSourceMode = 'cross-branch';
+    const mode = this.viewMode as BoardMode;
+    side({ type: 'activeTabChanged', tab: mode });
+    side({ type: 'draftsModeChanged', enabled: mode === 'drafts' });
+    side({
+      type: 'viewModeChanged',
+      viewMode: mode === 'drafts' || mode === 'archived' ? 'list' : mode,
+    });
+    side({ type: 'columnCollapseChanged', collapsedColumns: Array.from(this.collapsedColumns) });
+    side({
+      type: 'milestoneCollapseChanged',
+      collapsedMilestones: Array.from(this.collapsedMilestones),
+    });
+    side({ type: 'milestoneGroupingChanged', enabled: this.milestoneGrouping });
   }
 
   async handleMessage(message: WebviewMessage): Promise<void> {
     switch (message.type) {
       case 'refresh':
-        await this.refresh();
+        await this.refresh({ full: true });
         break;
 
       case 'perfRender':
@@ -405,16 +347,12 @@ export class TasksController {
             }
           }
 
-          // Send success - no need to refresh since we did optimistic update
+          void this.feed.noteWrite();
           this.host.postMessage({ type: 'taskUpdateSuccess', taskId });
         } catch (error) {
           console.error('Error updating task status:', error);
-          this.host.postMessage({
-            type: 'taskUpdateError',
-            taskId,
-            originalStatus,
-            message: 'Failed to update task status',
-          });
+          const ids = [taskId, ...(message.additionalOrdinalUpdates ?? []).map((u) => u.taskId)];
+          this.postWriteFailed(ids, `Failed to move ${taskId} to ${message.status}`);
         }
         break;
       }
@@ -487,12 +425,11 @@ export class TasksController {
         }
         try {
           await this.writer.updateTask(taskId, { ordinal: message.ordinal }, this.parser);
+          void this.feed.noteWrite();
           this.host.postMessage({ type: 'taskUpdateSuccess', taskId });
         } catch (error) {
           console.error('Error reordering task:', error);
-          // For reorder errors, just remove saving state - no need to restore position
-          // since the UI already shows the new position optimistically
-          this.host.postMessage({ type: 'taskUpdateSuccess', taskId });
+          this.postWriteFailed([taskId], `Failed to reorder ${taskId}`);
         }
         break;
       }
@@ -527,16 +464,14 @@ export class TasksController {
           for (const update of message.updates) {
             await this.writer.updateTask(update.taskId, { ordinal: update.ordinal }, this.parser);
           }
-          // Send success for each task
+          void this.feed.noteWrite();
           for (const update of message.updates) {
             this.host.postMessage({ type: 'taskUpdateSuccess', taskId: update.taskId });
           }
         } catch (error) {
           console.error('Error reordering tasks:', error);
-          // For reorder errors, just remove saving state
-          for (const update of message.updates) {
-            this.host.postMessage({ type: 'taskUpdateSuccess', taskId: update.taskId });
-          }
+          const ids = message.updates.map((u) => u.taskId);
+          this.postWriteFailed(ids, `Failed to reorder ${ids[0]}`);
         }
         break;
       }
@@ -803,6 +738,14 @@ export class TasksController {
     }
   }
 
+  /** A drop's write failed: every id of it goes back; a partial write still reaches the board. */
+  private postWriteFailed(ids: string[], text: string): void {
+    void this.feed.noteWrite();
+    for (const taskId of ids) {
+      this.host.postMessage({ type: 'taskUpdateError', taskId, message: text });
+    }
+  }
+
   /**
    * Set the data source mode and notify the webview
    */
@@ -825,7 +768,6 @@ export class TasksController {
    */
   setViewMode(mode: TasksViewMode): void {
     if (this.viewMode === mode) return;
-    const previousMode = this.viewMode;
     this.viewMode = mode;
 
     const isDrafts = mode === 'drafts';
@@ -866,12 +808,8 @@ export class TasksController {
       return;
     }
 
-    // Refresh to load correct task set when switching to/from special modes
-    const specialModes = ['drafts', 'archived', 'dashboard', 'docs', 'decisions'];
-    const needsRefresh = specialModes.includes(mode) || specialModes.includes(previousMode);
-    if (needsRefresh) {
-      this.refresh();
-    }
+    // Every task mode loads: the payload differs (kanban cards carry no description)
+    this.refresh();
   }
 
   /**

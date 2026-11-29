@@ -297,7 +297,7 @@ export type ExtensionMessage =
   | { type: 'statusesUpdated'; statuses: string[] }
   | { type: 'viewModeChanged'; viewMode: 'kanban' | 'list' }
   | { type: 'taskUpdateSuccess'; taskId: string }
-  | { type: 'taskUpdateError'; taskId: string; originalStatus: TaskStatus; message: string }
+  | { type: 'taskUpdateError'; taskId: string; originalStatus?: TaskStatus; message: string }
   | { type: 'noBacklogFolder' }
   | { type: 'error'; message: string }
   | { type: 'dataSourceChanged'; mode: DataSourceMode; reason?: string }
