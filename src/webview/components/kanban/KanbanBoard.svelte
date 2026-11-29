@@ -1,15 +1,15 @@
 <script lang="ts">
-  import type { Task, Milestone, TaskIdDisplayMode } from '../../lib/types';
+  import type { Task, BoardTask, Milestone, TaskIdDisplayMode } from '../../lib/types';
   import KanbanColumn from './KanbanColumn.svelte';
   import MilestoneSection from './MilestoneSection.svelte';
   import {
     calculateOrdinalsForDrop,
+    isDateSortedStatus,
     mapDropToFullColumn,
     sortCardsByOrdinal,
     type CardData,
   } from '../../../core/ordinalUtils';
 
-  type TaskWithBlocks = Task & { blocksTaskIds?: string[] };
 
   interface StatusColumn {
     status: string;
@@ -17,7 +17,7 @@
   }
 
   interface Props {
-    tasks: TaskWithBlocks[];
+    tasks: BoardTask[];
     columns: StatusColumn[];
     milestoneGrouping: boolean;
     configMilestones: Milestone[];
@@ -26,11 +26,14 @@
     taskIdDisplay: TaskIdDisplayMode;
     activeEditedTaskId?: string | null;
     selectedLabels?: string[];
+    /** Cards shown in the flat Done column (the last configured status). */
+    doneShown?: number;
+    onShowMoreDone?: () => void;
     onSelectTask: (taskId: string, taskMeta?: Pick<Task, 'filePath' | 'source' | 'branch'>) => void;
     onOpenTask: (taskId: string, taskMeta?: Pick<Task, 'filePath' | 'source' | 'branch'>) => void;
     onToggleColumnCollapse: (status: string) => void;
     onToggleMilestoneCollapse: (milestone: string) => void;
-    onReadOnlyDragAttempt?: (task: Task) => void;
+    onReadOnlyDragAttempt?: (task: BoardTask) => void;
     onReorderTasks: (updates: Array<{ taskId: string; ordinal: number }>) => void;
     onUpdateTaskStatus: (
       taskId: string,
@@ -51,6 +54,8 @@
     taskIdDisplay,
     activeEditedTaskId = null,
     selectedLabels = [],
+    doneShown,
+    onShowMoreDone,
     onSelectTask,
     onOpenTask,
     onToggleColumnCollapse,
@@ -70,8 +75,8 @@
 
   // Group tasks by milestone
   let milestoneGroups = $derived.by(() => {
-    const milestoneMap: Record<string, TaskWithBlocks[]> = {};
-    const uncategorized: TaskWithBlocks[] = [];
+    const milestoneMap: Record<string, BoardTask[]> = {};
+    const uncategorized: BoardTask[] = [];
     const milestoneLabels = new Map(configMilestones.map((milestone) => [milestone.id, milestone.name]));
 
     // Groups come from every task, so a label filter empties a group instead of removing it
@@ -127,6 +132,14 @@
     if (!task) return;
 
     const originalStatus = task.status;
+
+    // A date-sorted column ignores ordinals: a drop there writes the status only
+    if (isDateSortedStatus(newStatus)) {
+      if (originalStatus.toLowerCase() !== newStatus.toLowerCase()) {
+        onUpdateTaskStatus(taskId, newStatus, undefined, []);
+      }
+      return;
+    }
 
     // Get existing cards in the target column from DOM (current visual order)
     const existingCardsFromDom = [
@@ -203,12 +216,15 @@
   </div>
 {:else}
   <div class="kanban-board">
-    {#each columns as col (col.status)}
+    {#each columns as col, i (col.status)}
       {@const columnTasks = shownTasks.filter((t) => t.status.toLowerCase() === col.status.toLowerCase())}
+      {@const isDone = i === columns.length - 1 && isDateSortedStatus(col.status)}
       <KanbanColumn
         status={col.status}
         label={col.label}
         tasks={columnTasks}
+        doneShown={isDone ? doneShown : undefined}
+        onShowMoreDone={isDone ? onShowMoreDone : undefined}
         collapsed={collapsedColumns.has(col.status)}
         {taskIdDisplay}
         {activeEditedTaskId}

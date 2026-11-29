@@ -10,14 +10,15 @@ import {
   isReadOnlyTask,
   getReadOnlyTaskContext,
 } from '../core/types';
-import * as fs from 'fs';
-import { BacklogParser, computeSubtasks } from '../core/BacklogParser';
+import { BacklogParser } from '../core/BacklogParser';
 import { BacklogWriter } from '../core/BacklogWriter';
 import { TaskDetailProvider } from './TaskDetailProvider';
-import { StatusCallbackRunner } from '../core/StatusCallbackRunner';
 import { detectIntegration } from '../core/AgentIntegrationDetector';
 import { BacklogCli } from '../core/BacklogCli';
 import { lastSevenDays } from '../core/recentActivity';
+import { perfLog } from '../core/perfLog';
+import { BoardFeed, type BoardMode } from './BoardFeed';
+import { reorderTasks, updateTaskStatus, type BoardWriteHost } from './boardWrites';
 
 export type TasksViewMode =
   | 'kanban'
@@ -77,6 +78,18 @@ export class TasksController {
   private readonly writer = new BacklogWriter();
   private workspaceRoot: string | undefined;
   private onSelectTask?: (taskRef: TaskSelectionRef) => void | Promise<void>;
+  private readonly feed = new BoardFeed({
+    parser: () => this.parser,
+    ready: () => this.host.isReady(),
+    mode: () => this.viewMode,
+    crossBranch: () => this.dataSourceMode === 'cross-branch',
+    post: (message) => this.host.postMessage(message),
+    before: (side) => this.postBoardState(side),
+    after: () => {
+      if (this.pendingLabel)
+        this.host.postMessage({ type: 'setLabelFilter', label: this.pendingLabel });
+    },
+  });
 
   constructor(
     private readonly host: TasksHost,
@@ -172,11 +185,16 @@ export class TasksController {
     }
   }
 
+  /** A new webview: the next board load posts everything. */
+  resetFeed(): void {
+    this.feed.reset();
+  }
+
   /**
-   * Refresh the board with current data.
+   * Refresh the board: `full` posts the whole board (the webview asked), else only what changed.
    * Uses cross-branch loading when configured.
    */
-  async refresh(): Promise<void> {
+  async refresh(opts: { full?: boolean } = {}): Promise<void> {
     if (!this.host.isReady()) return;
 
     if (!this.parser) {
@@ -190,151 +208,49 @@ export class TasksController {
     }
 
     try {
-      // Determine which tasks to load based on mode
-      if (this.viewMode === 'dashboard') {
-        await this.refreshDashboard();
-        return;
-      }
-
-      if (this.viewMode === 'docs') {
-        await this.refreshDocuments();
-        return;
-      }
-
-      if (this.viewMode === 'decisions') {
-        await this.refreshDecisions();
-        return;
-      }
-
-      // Read config for project name and cross-branch mode
-      const config = await this.parser.getConfig();
-      this.host.postMessage({
-        type: 'configUpdated',
-        config: { projectName: config.project_name, labels: config.labels ?? [] },
-      });
-      this.host.postMessage({ type: 'settingsUpdated', settings: this.getTasksViewSettings() });
-
-      // Activate cross-branch mode from config
-      if (config.check_active_branches) {
-        this.dataSourceMode = 'cross-branch';
-      }
-
-      let taskLoader: Promise<Task[]>;
-      if (this.viewMode === 'archived') {
-        taskLoader = this.parser.getArchivedTasks();
-      } else if (this.viewMode === 'drafts') {
-        taskLoader = this.parser.getDrafts();
-      } else if (this.dataSourceMode === 'cross-branch') {
-        taskLoader = this.parser.getTasksWithCrossBranch();
-      } else {
-        taskLoader = this.parser.getTasks();
-      }
-
-      const [tasks, statuses, milestones, draftCountFromFolder, completedTasks, archivedTasks] =
-        await Promise.all([
-          taskLoader,
-          this.parser.getStatuses(),
-          this.parser.getMilestones(),
-          this.viewMode !== 'drafts'
-            ? this.parser.getDrafts().then((d) => d.length)
-            : Promise.resolve(0),
-          this.parser.getCompletedTasks(),
-          this.parser.getArchivedTasks(),
-        ]);
-
-      // Compute subtask relationships from parentTaskId fields
-      computeSubtasks(tasks);
-
-      // The last configured status is treated as the "done" status
-      const doneStatus = statuses.length > 0 ? statuses[statuses.length - 1] : 'Done';
-      const completedTaskIds = new Set(completedTasks.map((task) => task.id));
-      const archivedTaskIds = new Set(archivedTasks.map((task) => task.id));
-
-      // Build reverse dependency map and task-by-id lookup once — O(n)
-      const taskById = new Map<string, Task>();
-      const reverseDeps = new Map<string, string[]>();
-      for (const task of tasks) {
-        taskById.set(task.id, task);
-        for (const depId of task.dependencies) {
-          let blocked = reverseDeps.get(depId);
-          if (!blocked) {
-            blocked = [];
-            reverseDeps.set(depId, blocked);
-          }
-          blocked.push(task.id);
-        }
-      }
-
-      const tasksWithBlocks = tasks.map((task) => {
-        const enhanced: Task & {
-          blocksTaskIds?: string[];
-          subtaskProgress?: { total: number; done: number };
-          blockingDependencyIds?: string[];
-        } = {
-          ...task,
-          blocksTaskIds: reverseDeps.get(task.id) || [],
-        };
-        const blockingDependencyIds = task.dependencies.filter((depId) => {
-          if (completedTaskIds.has(depId) || archivedTaskIds.has(depId)) return false;
-          const depTask = taskById.get(depId);
-          if (!depTask) return true;
-          return depTask.status !== doneStatus;
-        });
-        if (blockingDependencyIds.length > 0) {
-          enhanced.blockingDependencyIds = blockingDependencyIds;
-        }
-        if (task.subtasks && task.subtasks.length > 0) {
-          const total = task.subtasks.length;
-          const done = task.subtasks.filter((childId) => {
-            const child = taskById.get(childId);
-            return child?.status === doneStatus;
-          }).length;
-          enhanced.subtaskProgress = { total, done };
-        }
-        return enhanced;
-      });
-
-      // Send initial state along with data
-      this.host.postMessage({ type: 'activeTabChanged', tab: this.viewMode });
-      // Backward compatibility: also send legacy messages
-      this.host.postMessage({
-        type: 'draftsModeChanged',
-        enabled: this.viewMode === 'drafts',
-      });
-      this.host.postMessage({
-        type: 'viewModeChanged',
-        viewMode:
-          this.viewMode === 'drafts' || this.viewMode === 'archived' ? 'list' : this.viewMode,
-      });
-      this.host.postMessage({
-        type: 'columnCollapseChanged',
-        collapsedColumns: Array.from(this.collapsedColumns),
-      });
-      this.host.postMessage({
-        type: 'milestoneCollapseChanged',
-        collapsedMilestones: Array.from(this.collapsedMilestones),
-      });
-      this.host.postMessage({ type: 'milestoneGroupingChanged', enabled: this.milestoneGrouping });
-      this.host.postMessage({ type: 'statusesUpdated', statuses });
-      this.host.postMessage({ type: 'milestonesUpdated', milestones });
-      this.host.postMessage({ type: 'tasksUpdated', tasks: tasksWithBlocks });
-      if (this.pendingLabel) {
-        this.host.postMessage({ type: 'setLabelFilter', label: this.pendingLabel });
-      }
-
-      // Send draft count for tab badge
-      const draftCount = this.viewMode === 'drafts' ? tasks.length : draftCountFromFolder;
-      this.host.postMessage({ type: 'draftCountUpdated', count: draftCount });
+      if (this.viewMode === 'dashboard') return await this.refreshDashboard();
+      if (this.viewMode === 'docs') return await this.refreshDocuments();
+      if (this.viewMode === 'decisions') return await this.refreshDecisions();
     } catch (error) {
       console.error('[Backlog.md] Error refreshing Tasks view:', error);
       this.host.postMessage({ type: 'error', message: 'Failed to load tasks' });
+      return;
     }
+    await this.feed.load(opts);
+  }
+
+  /** Config, settings and view state, sent before each board load (only changes on a patch load). */
+  private async postBoardState(side: (message: ExtensionMessage) => void): Promise<void> {
+    const config = await this.parser!.getConfig();
+    side({
+      type: 'configUpdated',
+      config: { projectName: config.project_name, labels: config.labels ?? [] },
+    });
+    side({ type: 'settingsUpdated', settings: this.getTasksViewSettings() });
+    if (config.check_active_branches) this.dataSourceMode = 'cross-branch';
+    const mode = this.viewMode as BoardMode;
+    side({ type: 'activeTabChanged', tab: mode });
+    side({ type: 'draftsModeChanged', enabled: mode === 'drafts' });
+    side({
+      type: 'viewModeChanged',
+      viewMode: mode === 'drafts' || mode === 'archived' ? 'list' : mode,
+    });
+    side({ type: 'columnCollapseChanged', collapsedColumns: Array.from(this.collapsedColumns) });
+    side({
+      type: 'milestoneCollapseChanged',
+      collapsedMilestones: Array.from(this.collapsedMilestones),
+    });
+    side({ type: 'milestoneGroupingChanged', enabled: this.milestoneGrouping });
   }
 
   async handleMessage(message: WebviewMessage): Promise<void> {
     switch (message.type) {
       case 'refresh':
-        await this.refresh();
+        await this.refresh({ full: true });
+        break;
+
+      case 'perfRender':
+        perfLog('render', { ms: message.ms, cards: message.cards });
         break;
 
       case 'openTask': {
@@ -387,61 +303,8 @@ export class TasksController {
 
       case 'updateTaskStatus': {
         if (!this.parser) break;
-        const taskId = message.taskId;
-        // Get original status before update for rollback
-        const task = await this.parser.getTask(taskId);
-        if (task && isReadOnlyTask(task)) {
-          this.host.postMessage({
-            type: 'taskUpdateError',
-            taskId,
-            originalStatus: task.status,
-            message: `Cannot update status: ${task.id} is read-only from ${getReadOnlyTaskContext(task)}.`,
-          });
-          break;
-        }
-        const originalStatus = task?.status || 'To Do';
-
-        try {
-          // Update status and optionally ordinal (for cross-column drops with position)
-          const updates: Partial<Task> = { status: message.status };
-          if (message.ordinal !== undefined) {
-            updates.ordinal = message.ordinal;
-          }
-          await this.writer.updateTask(taskId, updates, this.parser);
-
-          // Run status change callback
-          if (task && this.parser) {
-            const config = await this.parser.getConfig();
-            const backlogPath = this.parser.getBacklogPath();
-            const taskContent = task.filePath ? fs.readFileSync(task.filePath, 'utf-8') : '';
-            const taskFm = taskContent.match(/onStatusChange:\s*(.+)/);
-            const taskCallback = taskFm?.[1]?.trim().replace(/^['"]|['"]$/g, '');
-            await StatusCallbackRunner.run(backlogPath, taskCallback, config.on_status_change, {
-              taskId,
-              oldStatus: originalStatus,
-              newStatus: message.status,
-              taskTitle: task.title,
-            });
-          }
-
-          // Also update any additional cards that needed ordinals assigned
-          if (message.additionalOrdinalUpdates && message.additionalOrdinalUpdates.length > 0) {
-            for (const update of message.additionalOrdinalUpdates) {
-              await this.writer.updateTask(update.taskId, { ordinal: update.ordinal }, this.parser);
-            }
-          }
-
-          // Send success - no need to refresh since we did optimistic update
-          this.host.postMessage({ type: 'taskUpdateSuccess', taskId });
-        } catch (error) {
-          console.error('Error updating task status:', error);
-          this.host.postMessage({
-            type: 'taskUpdateError',
-            taskId,
-            originalStatus,
-            message: 'Failed to update task status',
-          });
-        }
+        const { taskId, status, ordinal, additionalOrdinalUpdates } = message;
+        await updateTaskStatus(this.writeHost(), taskId, status, ordinal, additionalOrdinalUpdates);
         break;
       }
 
@@ -500,70 +363,15 @@ export class TasksController {
 
       case 'reorderTask': {
         if (!this.parser) break;
-        const taskId = message.taskId;
-        const task = await this.parser.getTask(taskId);
-        if (task && isReadOnlyTask(task)) {
-          this.host.postMessage({
-            type: 'taskUpdateError',
-            taskId,
-            originalStatus: task.status,
-            message: `Cannot reorder task: ${task.id} is read-only from ${getReadOnlyTaskContext(task)}.`,
-          });
-          break;
-        }
-        try {
-          await this.writer.updateTask(taskId, { ordinal: message.ordinal }, this.parser);
-          this.host.postMessage({ type: 'taskUpdateSuccess', taskId });
-        } catch (error) {
-          console.error('Error reordering task:', error);
-          // For reorder errors, just remove saving state - no need to restore position
-          // since the UI already shows the new position optimistically
-          this.host.postMessage({ type: 'taskUpdateSuccess', taskId });
-        }
+        await reorderTasks(this.writeHost(), [
+          { taskId: message.taskId, ordinal: message.ordinal },
+        ]);
         break;
       }
 
       case 'reorderTasks': {
         if (!this.parser) break;
-        const readonlyTasks: Task[] = [];
-        for (const update of message.updates) {
-          const task = await this.parser.getTask(update.taskId);
-          if (task && isReadOnlyTask(task)) {
-            readonlyTasks.push(task);
-          }
-        }
-        if (readonlyTasks.length > 0) {
-          for (const task of readonlyTasks) {
-            this.host.postMessage({
-              type: 'taskUpdateError',
-              taskId: task.id,
-              originalStatus: task.status,
-              message: `Cannot reorder task: ${task.id} is read-only from ${getReadOnlyTaskContext(task)}.`,
-            });
-          }
-          for (const update of message.updates) {
-            if (!readonlyTasks.some((t) => t.id === update.taskId)) {
-              this.host.postMessage({ type: 'taskUpdateSuccess', taskId: update.taskId });
-            }
-          }
-          break;
-        }
-        try {
-          // Update all tasks with new ordinals
-          for (const update of message.updates) {
-            await this.writer.updateTask(update.taskId, { ordinal: update.ordinal }, this.parser);
-          }
-          // Send success for each task
-          for (const update of message.updates) {
-            this.host.postMessage({ type: 'taskUpdateSuccess', taskId: update.taskId });
-          }
-        } catch (error) {
-          console.error('Error reordering tasks:', error);
-          // For reorder errors, just remove saving state
-          for (const update of message.updates) {
-            this.host.postMessage({ type: 'taskUpdateSuccess', taskId: update.taskId });
-          }
-        }
+        await reorderTasks(this.writeHost(), message.updates);
         break;
       }
 
@@ -829,6 +637,16 @@ export class TasksController {
     }
   }
 
+  private writeHost(): BoardWriteHost {
+    return {
+      parser: this.parser!,
+      writer: this.writer,
+      post: (message) => this.host.postMessage(message),
+      noteWrite: () => void this.feed.noteWrite(),
+      showError: (text) => void vscode.window.showErrorMessage(text),
+    };
+  }
+
   /**
    * Set the data source mode and notify the webview
    */
@@ -851,7 +669,6 @@ export class TasksController {
    */
   setViewMode(mode: TasksViewMode): void {
     if (this.viewMode === mode) return;
-    const previousMode = this.viewMode;
     this.viewMode = mode;
 
     const isDrafts = mode === 'drafts';
@@ -892,12 +709,8 @@ export class TasksController {
       return;
     }
 
-    // Refresh to load correct task set when switching to/from special modes
-    const specialModes = ['drafts', 'archived', 'dashboard', 'docs', 'decisions'];
-    const needsRefresh = specialModes.includes(mode) || specialModes.includes(previousMode);
-    if (needsRefresh) {
-      this.refresh();
-    }
+    // Every task mode loads: the payload differs (kanban cards carry no description)
+    this.refresh();
   }
 
   /**

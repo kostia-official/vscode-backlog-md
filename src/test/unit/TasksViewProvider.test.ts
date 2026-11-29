@@ -1264,14 +1264,14 @@ describe('TasksViewProvider', () => {
       const provider = new TasksViewProvider(extensionUri, mockParser, mockContext);
       resolveView(provider);
 
-      // Switch to drafts mode
       provider.setViewMode('drafts');
       await new Promise((resolve) => setTimeout(resolve, 0));
       (mockWebview.postMessage as ReturnType<typeof vi.fn>).mockClear();
 
-      await provider.refresh();
-
-      // In drafts mode, count comes from tasks.length (the loaded drafts), not a separate getDrafts call
+      // A patch load posts an unchanged count once; the webview's refresh posts everything
+      const onMessage = (mockWebview.onDidReceiveMessage as ReturnType<typeof vi.fn>).mock
+        .calls[0][0];
+      await onMessage({ type: 'refresh' });
       expect(mockWebview.postMessage).toHaveBeenCalledWith({
         type: 'draftCountUpdated',
         count: 3,

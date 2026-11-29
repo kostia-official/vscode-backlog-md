@@ -77,6 +77,19 @@ export interface Task {
   blockingDependencyIds?: string[]; // Dependency IDs currently blocking this task in views
 }
 
+/** Task body fields the board cards never read; only detail and preview load them. */
+export type BoardBodyField =
+  | 'acceptanceCriteria'
+  | 'definitionOfDone'
+  | 'implementationPlan'
+  | 'implementationNotes'
+  | 'finalSummary';
+
+/** A board card: a task without its body fields, plus what the board computes for it. */
+export type BoardTask = Omit<Task, BoardBodyField> & {
+  subtaskProgress?: { total: number; done: number };
+};
+
 /**
  * Returns true when a task should be treated as read-only in the UI.
  * Cross-branch/remote tasks are view-only and must not allow mutations.
@@ -84,6 +97,11 @@ export interface Task {
 export function isReadOnlyTask(task?: Pick<Task, 'source' | 'branch'>): boolean {
   if (!task) return false;
   return task.source === 'remote' || task.source === 'local-branch';
+}
+
+/** A card's identity: cross-branch loads can hold the same id more than once, files are unique. */
+export function boardKey(task: Pick<Task, 'id' | 'filePath' | 'source' | 'branch'>): string {
+  return task.filePath || `${task.id}:${task.source ?? 'local'}:${task.branch ?? ''}`;
 }
 
 /**
@@ -195,6 +213,7 @@ export interface BacklogConfig {
  */
 export type WebviewMessage =
   | { type: 'refresh' }
+  | { type: 'perfRender'; ms: number; cards: number }
   | {
       type: 'selectTask';
       taskId: string;
@@ -271,13 +290,15 @@ export type DataSourceMode = 'local-only' | 'cross-branch';
  * Message from extension to webview
  */
 export type ExtensionMessage =
-  | { type: 'tasksUpdated'; tasks: Task[] }
+  | { type: 'tasksUpdated'; tasks: BoardTask[]; perf?: boolean }
+  | { type: 'tasksPatched'; upserts: BoardTask[]; removedKeys: string[]; perf?: boolean }
   | { type: 'taskUpdated'; task: Task }
   | { type: 'milestonesUpdated'; milestones: Milestone[] }
   | { type: 'statusesUpdated'; statuses: string[] }
   | { type: 'viewModeChanged'; viewMode: 'kanban' | 'list' }
-  | { type: 'taskUpdateSuccess'; taskId: string }
-  | { type: 'taskUpdateError'; taskId: string; originalStatus: TaskStatus; message: string }
+  /** What was written, so the webview confirms only the drop that asked for it. */
+  | { type: 'taskUpdateSuccess'; taskId: string; status?: string; ordinal?: number }
+  | { type: 'taskUpdateError'; taskId: string; originalStatus?: TaskStatus; message: string }
   | { type: 'noBacklogFolder' }
   | { type: 'error'; message: string }
   | { type: 'dataSourceChanged'; mode: DataSourceMode; reason?: string }

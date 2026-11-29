@@ -9,6 +9,9 @@ import { defineConfig, devices } from '@playwright/test';
  *
  * Reference: https://playwright.dev/docs/test-configuration
  */
+// PW_PORT moves the vite test server off 5173 when another dev server holds it.
+const PORT = process.env.PW_PORT ?? '5173';
+
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: true,
@@ -20,7 +23,7 @@ export default defineConfig({
 
   use: {
     // Base URL for webview test pages served by Vite
-    baseURL: 'http://localhost:5173',
+    baseURL: `http://localhost:${PORT}`,
 
     // Collect trace on first retry
     trace: 'on-first-retry',
@@ -42,8 +45,8 @@ export default defineConfig({
   // Web server configuration - serves the webview test pages
   webServer: {
     // Use vite.config.ts which serves e2e/webview-fixtures with compiled Svelte bundles
-    command: 'bun run vite',
-    url: 'http://localhost:5173',
+    command: `bun run vite --port ${PORT}`,
+    url: `http://localhost:${PORT}`,
     reuseExistingServer: !process.env.CI,
     timeout: 30000,
   },

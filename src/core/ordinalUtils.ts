@@ -99,6 +99,9 @@ export function calculateOrdinalsForDrop(
     let step = DEFAULT_STEP;
     if (ceilingOrdinal !== Infinity) {
       const availableRange = ceilingOrdinal - baseOrdinal;
+      if (availableRange === 0) {
+        return renumberEqualRun(newOrder, firstNeedingIndex, adjustedDropIndex, ceilingOrdinal);
+      }
       step = Math.min(DEFAULT_STEP, availableRange / (count + 1));
     }
 
@@ -113,6 +116,30 @@ export function calculateOrdinalsForDrop(
   }
 
   return updates;
+}
+
+/**
+ * Equal neighbours leave no room: renumber only the run of cards at that ordinal, plus the
+ * cards being placed, spread evenly between the previous and the next distinct ordinal.
+ */
+function renumberEqualRun(
+  order: CardData[],
+  first: number,
+  dropIndex: number,
+  equal: number
+): OrdinalUpdate[] {
+  const ord = (i: number) => (i >= 0 && i < order.length ? order[i].ordinal : undefined);
+  let lo = first;
+  while (ord(lo - 1) === equal) lo--;
+  let hi = dropIndex;
+  while (ord(hi + 1) === equal) hi++;
+  const lower = lo > 0 ? ord(lo - 1)! : Math.min(0, equal - DEFAULT_STEP);
+  const upper = ord(hi + 1) ?? Infinity;
+  const run = order.slice(lo, hi + 1);
+  const step = upper === Infinity ? DEFAULT_STEP : (upper - lower) / (run.length + 1);
+  return run
+    .map((card, i) => ({ taskId: card.taskId, ordinal: lower + step * (i + 1) }))
+    .filter((u, i) => u.ordinal !== run[i].ordinal);
 }
 
 const PRIORITY_ORDER: Record<string, number> = { high: 0, medium: 1, low: 2 };
@@ -165,6 +192,9 @@ export function mapDropToFullColumn(
 export function sortCardsByOrdinal(cards: CardData[]): CardData[] {
   return [...cards].sort(compareByOrdinal);
 }
+
+/** A done or complete column is ordered by date, not by ordinal. */
+export const isDateSortedStatus = (status: string): boolean => /done|complete/i.test(status);
 
 /**
  * Order for a done column: newest first by done date, else by updated date.

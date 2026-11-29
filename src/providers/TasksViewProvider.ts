@@ -92,6 +92,7 @@ export class TasksViewProvider implements vscode.WebviewViewProvider {
 
     // Load saved view mode / collapse state, then trigger the initial data load
     this.controller.loadPersistedState();
+    this.controller.resetFeed();
     this.controller.refresh();
   }
 }

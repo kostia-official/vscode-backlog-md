@@ -10,7 +10,7 @@ import { TaskCreatePanel } from './providers/TaskCreatePanel';
 import { FileWatcher } from './core/FileWatcher';
 import { readTaskHome, realpathOr, taskHomeGlob } from './core/taskHome';
 import { BacklogCli } from './core/BacklogCli';
-import { createDebouncedHandler } from './core/debounce';
+import { wireWatcher, type WatcherTargets } from './core/wireWatcher';
 import type { TaskSource, DataSourceMode } from './core/types';
 import { createBacklogDocumentSelector } from './language/documentSelector';
 import { BacklogCompletionProvider } from './language/BacklogCompletionProvider';
@@ -21,6 +21,7 @@ import { BacklogWorkspaceManager, type BacklogRoot } from './core/BacklogWorkspa
 import { detectPackageManager } from './core/AgentIntegrationDetector';
 
 let fileWatcher: FileWatcher | undefined;
+let watcherWiring: vscode.Disposable | undefined;
 let crossBranchStatusBarItem: vscode.StatusBarItem | undefined;
 let workspaceStatusBarItem: vscode.StatusBarItem | undefined;
 
@@ -151,6 +152,11 @@ export function activate(context: vscode.ExtensionContext) {
   if (backlogFolder) {
     taskDetailProvider.setBacklogPath(backlogFolder);
   }
+  const watcherTargets: WatcherTargets = {
+    refreshBoards: () => tasksHosts.forEach((host) => host.refresh()),
+    refreshPreview: () => taskPreviewProvider.refresh(),
+    fileChanged: (uri) => TaskDetailProvider.onFileChanged(uri, taskDetailProvider),
+  };
   console.log('[Backlog.md] Task detail provider created');
 
   // Track active edited task for board highlighting and routing
@@ -168,7 +174,8 @@ export function activate(context: vscode.ExtensionContext) {
 
     console.log('[Backlog.md] Switching active backlog to:', root.backlogPath);
 
-    // Dispose old file watcher
+    // Dispose old file watcher and its pending batch
+    watcherWiring?.dispose();
     if (fileWatcher) {
       fileWatcher.dispose();
     }
@@ -179,16 +186,7 @@ export function activate(context: vscode.ExtensionContext) {
     watchTaskHome(fileWatcher, parser);
     context.subscriptions.push(fileWatcher);
 
-    // Wire debounced refresh
-    const debouncedRefresh = createDebouncedHandler((uri: vscode.Uri) => {
-      console.log('[Backlog.md] Debounced refresh triggered');
-      tasksHosts.forEach((host) => host.refresh());
-      taskPreviewProvider.refresh();
-      TaskDetailProvider.onFileChanged(uri, taskDetailProvider);
-    }, 300);
-    fileWatcher.onDidChange((uri) => {
-      debouncedRefresh(uri);
-    });
+    watcherWiring = wireWatcher(fileWatcher, watcherTargets);
 
     // Update all view providers
     tasksHosts.forEach((host) => host.setWorkspaceRoot(root.projectRoot));
@@ -702,18 +700,7 @@ export function activate(context: vscode.ExtensionContext) {
   );
 
   // Listen for file changes (only if we have a file watcher)
-  if (fileWatcher) {
-    const debouncedRefresh = createDebouncedHandler((uri: vscode.Uri) => {
-      console.log('[Backlog.md] Debounced refresh triggered');
-      tasksHosts.forEach((host) => host.refresh());
-      taskPreviewProvider.refresh();
-      TaskDetailProvider.onFileChanged(uri, taskDetailProvider);
-    }, 300);
-    fileWatcher.onDidChange((uri) => {
-      console.log('[Backlog.md] File change detected, scheduling refresh');
-      debouncedRefresh(uri);
-    });
-  }
+  if (fileWatcher) watcherWiring = wireWatcher(fileWatcher, watcherTargets);
 
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((event) => {
@@ -733,6 +720,7 @@ export function activate(context: vscode.ExtensionContext) {
 }
 
 export function deactivate() {
+  watcherWiring?.dispose();
   if (fileWatcher) {
     fileWatcher.dispose();
   }

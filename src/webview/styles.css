@@ -696,31 +696,6 @@ td .bug-badge {
   opacity: 0.75;
 }
 
-/* Task card optimistic UI */
-.task-card.saving {
-  opacity: 0.7;
-  pointer-events: none;
-}
-
-.task-card.saving::after {
-  content: '';
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 8px;
-  height: 8px;
-  border: 2px solid var(--vscode-descriptionForeground, #858585);
-  border-top-color: transparent;
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 .task-card.just-dropped {
   animation: cardSettle 0.2s ease-out;
 }

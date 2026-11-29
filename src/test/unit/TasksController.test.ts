@@ -4,7 +4,11 @@ import { createMockExtensionContext } from '../mocks/vscode';
 import { TasksController, TasksHost } from '../../providers/TasksController';
 import { TaskDetailProvider } from '../../providers/TaskDetailProvider';
 import { BacklogParser } from '../../core/BacklogParser';
+import { BacklogWriter } from '../../core/BacklogWriter';
 import { ExtensionMessage, Task } from '../../core/types';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 
 /**
  * Direct unit tests for the host-agnostic TasksController, driven through a mock
@@ -341,5 +345,118 @@ describe('TasksController', () => {
     await controller.refresh();
     expect(mockParser.getTasksWithCrossBranch).toHaveBeenCalled();
     expect(mockParser.getTasks).not.toHaveBeenCalled();
+  });
+
+  it('logs a load line and a render line when BACKLOG_PERF_LOG is set', async () => {
+    const file = path.join(os.tmpdir(), `tasks-perf-${process.pid}-${Date.now()}.jsonl`);
+    const saved = process.env.BACKLOG_PERF_LOG;
+    process.env.BACKLOG_PERF_LOG = file;
+    try {
+      (mockParser.getTasks as ReturnType<typeof vi.fn>).mockResolvedValue([
+        { id: 'TASK-1', title: 'One', status: 'To Do', dependencies: [] } as unknown as Task,
+      ]);
+      const controller = new TasksController(host, mockParser, mockContext);
+      await controller.refresh();
+      expect(posted.find((m) => m.type === 'tasksUpdated')).toMatchObject({ perf: true });
+      await controller.handleMessage({ type: 'perfRender', ms: 7, cards: 1 });
+      await controller.refresh();
+      const lines = fs
+        .readFileSync(file, 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l));
+      expect(lines[0]).toMatchObject({ event: 'load', kind: 'full', cards: 1 });
+      expect(lines[0].bytes).toBeGreaterThan(0);
+      expect(lines[1]).toMatchObject({ event: 'render', ms: 7, cards: 1 });
+      // An unchanged reload posts nothing but is still one load line
+      expect(lines[2]).toMatchObject({ event: 'load', kind: 'patch', bytes: 0, changed: 0 });
+    } finally {
+      if (saved === undefined) delete process.env.BACKLOG_PERF_LOG;
+      else process.env.BACKLOG_PERF_LOG = saved;
+      fs.rmSync(file, { force: true });
+    }
+  });
+
+  describe('board writes', () => {
+    const card = (id: string, extra: Partial<Task> = {}) =>
+      ({
+        id,
+        title: id,
+        status: 'To Do',
+        labels: [],
+        assignee: [],
+        dependencies: [],
+        filePath: `/b/${id}.md`,
+        description: `about ${id}`,
+        ...extra,
+      }) as Task;
+    const ofType = <T extends ExtensionMessage['type']>(type: T) =>
+      posted.filter((m) => m.type === type) as Extract<ExtensionMessage, { type: T }>[];
+
+    async function loaded(tasks: Task[]) {
+      (mockParser.getTasks as ReturnType<typeof vi.fn>).mockResolvedValue(tasks);
+      (mockParser.getTask as ReturnType<typeof vi.fn>).mockImplementation(async (id: string) =>
+        tasks.find((t) => t.id === id)
+      );
+      const controller = new TasksController(host, mockParser, mockContext);
+      await controller.refresh();
+      posted.length = 0;
+      return controller;
+    }
+
+    it('Reorder write fails', async () => {
+      const controller = await loaded([card('A'), card('B')]);
+      vi.spyOn(BacklogWriter.prototype, 'updateTask').mockRejectedValue(new Error('disk'));
+      await controller.handleMessage({
+        type: 'reorderTasks',
+        updates: [
+          { taskId: 'A', ordinal: 1 },
+          { taskId: 'B', ordinal: 2 },
+        ],
+      });
+      expect(ofType('taskUpdateSuccess')).toHaveLength(0);
+      expect(ofType('taskUpdateError').map((m) => m.taskId)).toEqual(['A', 'B']);
+      expect(ofType('taskUpdateError')[0].message).toContain('A');
+    });
+
+    it('Status change write fails', async () => {
+      const controller = await loaded([card('A'), card('B')]);
+      vi.spyOn(BacklogWriter.prototype, 'updateTask').mockRejectedValue(new Error('disk'));
+      await controller.handleMessage({
+        type: 'updateTaskStatus',
+        taskId: 'A',
+        status: 'In Progress',
+        ordinal: 5,
+        additionalOrdinalUpdates: [{ taskId: 'B', ordinal: 1 }],
+      });
+      expect(ofType('taskUpdateSuccess')).toHaveLength(0);
+      expect(ofType('taskUpdateError').map((m) => m.taskId)).toEqual(['A', 'B']);
+      expect(ofType('taskUpdateError')[0].message).toContain('A');
+    });
+
+    it('Drop with no watcher event', async () => {
+      const tasks = [card('A', { ordinal: 1000 }), card('B', { ordinal: 2000 })];
+      const controller = await loaded(tasks);
+      vi.spyOn(BacklogWriter.prototype, 'updateTask').mockImplementation(async (id, updates) => {
+        Object.assign(tasks.find((t) => t.id === id)!, updates);
+      });
+      await controller.handleMessage({
+        type: 'reorderTasks',
+        updates: [{ taskId: 'B', ordinal: 500 }],
+      });
+      await vi.waitFor(() => expect(ofType('tasksPatched')).toHaveLength(1));
+      expect(postedTypes().indexOf('taskUpdateSuccess')).toBeLessThan(
+        postedTypes().indexOf('tasksPatched')
+      );
+      expect(ofType('tasksPatched')[0].upserts).toMatchObject([{ id: 'B', ordinal: 500 }]);
+    });
+
+    it('switch kanban -> list posts every Done task with description', async () => {
+      const controller = await loaded([card('A'), card('D', { status: 'Done' })]);
+      controller.setViewMode('list');
+      await vi.waitFor(() => expect(ofType('tasksUpdated')).toHaveLength(1));
+      const [msg] = ofType('tasksUpdated');
+      expect(msg.tasks.find((t) => t.id === 'D')?.description).toBe('about D');
+    });
   });
 });
