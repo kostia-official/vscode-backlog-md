@@ -130,16 +130,18 @@ export class BoardFeed {
   private postCards(cards: ReturnType<typeof buildBoardTasks>, full: boolean, start: number) {
     const { upserts, removedKeys, nextMap } = diffBoard(full ? new Map() : this.lastPosted, cards);
     this.lastPosted = nextMap;
-    if (!full && upserts.length === 0 && removedKeys.length === 0) return;
+    const empty = !full && upserts.length === 0 && removedKeys.length === 0;
     const perf = perfEnabled();
     const message: ExtensionMessage = full
       ? { type: 'tasksUpdated', tasks: cards }
       : { type: 'tasksPatched', upserts, removedKeys };
-    this.deps.post(perf ? { ...message, perf } : message);
+    if (!empty) this.deps.post(perf ? { ...message, perf } : message);
     if (perf) {
-      const bytes = Buffer.byteLength(JSON.stringify(message));
+      // A load whose diff is empty posts nothing and logs 0 bytes
+      const bytes = empty ? 0 : Buffer.byteLength(JSON.stringify(message));
       const kind = full ? 'full' : 'patch';
-      perfLog('load', { kind, ms: performance.now() - start, bytes, cards: cards.length });
+      const changed = full ? cards.length : upserts.length + removedKeys.length;
+      perfLog('load', { kind, ms: performance.now() - start, bytes, cards: cards.length, changed });
     }
   }
 

@@ -359,6 +359,7 @@ describe('TasksController', () => {
       await controller.refresh();
       expect(posted.find((m) => m.type === 'tasksUpdated')).toMatchObject({ perf: true });
       await controller.handleMessage({ type: 'perfRender', ms: 7, cards: 1 });
+      await controller.refresh();
       const lines = fs
         .readFileSync(file, 'utf8')
         .trim()
@@ -367,6 +368,8 @@ describe('TasksController', () => {
       expect(lines[0]).toMatchObject({ event: 'load', kind: 'full', cards: 1 });
       expect(lines[0].bytes).toBeGreaterThan(0);
       expect(lines[1]).toMatchObject({ event: 'render', ms: 7, cards: 1 });
+      // An unchanged reload posts nothing but is still one load line
+      expect(lines[2]).toMatchObject({ event: 'load', kind: 'patch', bytes: 0, changed: 0 });
     } finally {
       if (saved === undefined) delete process.env.BACKLOG_PERF_LOG;
       else process.env.BACKLOG_PERF_LOG = saved;
