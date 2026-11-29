@@ -99,6 +99,9 @@ export function calculateOrdinalsForDrop(
     let step = DEFAULT_STEP;
     if (ceilingOrdinal !== Infinity) {
       const availableRange = ceilingOrdinal - baseOrdinal;
+      if (availableRange <= 0) {
+        return renumberEqualRun(newOrder, firstNeedingIndex, adjustedDropIndex, ceilingOrdinal);
+      }
       step = Math.min(DEFAULT_STEP, availableRange / (count + 1));
     }
 
@@ -113,6 +116,40 @@ export function calculateOrdinalsForDrop(
   }
 
   return updates;
+}
+
+/**
+ * No room between the drop's neighbours (equal or crossed ordinals): renumber the run of
+ * cards at or above the ceiling ordinal around the drop, spread evenly between the previous
+ * and the next distinct ordinal. Only with no gap there is the whole column resolved.
+ */
+function renumberEqualRun(
+  order: CardData[],
+  first: number,
+  dropIndex: number,
+  ceiling: number
+): OrdinalUpdate[] {
+  let lo = first;
+  while (lo > 0 && hasOrdinal(order[lo - 1]) && order[lo - 1].ordinal! >= ceiling) lo--;
+  let hi = dropIndex;
+  const next = (i: number) =>
+    i < order.length && hasOrdinal(order[i]) ? order[i].ordinal! : Infinity;
+  while (next(hi + 1) <= ceiling) hi++;
+  const lower = lo > 0 ? order[lo - 1].ordinal! : 0;
+  const upper = next(hi + 1);
+  const run = order.slice(lo, hi + 1);
+  if (upper <= lower) {
+    const tasks = order.map((c, i) => ({
+      id: c.taskId,
+      ordinal:
+        i === dropIndex || (i >= first && i < dropIndex && !hasOrdinal(c)) ? undefined : c.ordinal,
+    }));
+    return resolveOrdinalConflicts(tasks).map((t) => ({ taskId: t.id, ordinal: t.ordinal! }));
+  }
+  const step = upper === Infinity ? DEFAULT_STEP : (upper - lower) / (run.length + 1);
+  return run
+    .map((card, i) => ({ taskId: card.taskId, ordinal: lower + step * (i + 1) }))
+    .filter((u, i) => u.ordinal !== run[i].ordinal);
 }
 
 const PRIORITY_ORDER: Record<string, number> = { high: 0, medium: 1, low: 2 };

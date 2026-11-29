@@ -141,6 +141,8 @@ export class BacklogParser {
   private cachedConfigMtime: number | undefined;
   private cachedConfigFilePath: string | undefined;
   private taskCache = new Map<string, { mtimeMs: number; task: Task }>();
+  /** Per folder, id -> file path from its last scan; lets getTask read one file. */
+  private folderIndex = new Map<string, Map<string, string>>();
   private cachedMilestones: Milestone[] | null = null;
   private milestonesDirMtime: number | undefined;
 
@@ -214,6 +216,7 @@ export class BacklogParser {
 
     if (!fs.existsSync(folderPath)) {
       console.log(`[Backlog.md Parser] Path does not exist: ${folderPath}`);
+      this.folderIndex.set(folderName, new Map());
       return [];
     }
 
@@ -227,24 +230,8 @@ export class BacklogParser {
       const filePath = path.join(folderPath, file);
       currentPaths.add(filePath);
       try {
-        const stat = fs.statSync(filePath);
-        const cached = this.taskCache.get(filePath);
-        let task: Task | undefined;
-
-        if (cached && cached.mtimeMs === stat.mtimeMs) {
-          task = cached.task;
-        } else {
-          task = await this.parseTaskFile(filePath);
-          if (task) {
-            this.taskCache.set(filePath, { mtimeMs: stat.mtimeMs, task });
-          }
-        }
-
-        if (task) {
-          task.milestone = this.resolveMilestoneValue(task.milestone, milestones);
-          task.folder = (folderName === 'archive/tasks' ? 'archive' : folderName) as TaskFolder;
-          tasks.push(task);
-        }
+        const task = await this.loadTaskFile(filePath, folderName, milestones);
+        if (task) tasks.push(task);
       } catch (error) {
         console.error(`[Backlog.md Parser] Error parsing task file ${file}:`, error);
       }
@@ -272,10 +259,33 @@ export class BacklogParser {
     const dedupedTasks =
       seenIds.size === tasks.length ? tasks : [...seenIds.values()].map((idx) => tasks[idx]);
 
+    this.folderIndex.set(folderName, new Map(dedupedTasks.map((t) => [t.id, t.filePath])));
     console.log(
       `[Backlog.md Parser] Successfully parsed ${dedupedTasks.length} tasks from ${folderName}`
     );
     return dedupedTasks;
+  }
+
+  /** One task file through the mtime cache, with its milestone and folder set. */
+  private async loadTaskFile(
+    filePath: string,
+    folderName: string,
+    milestones: Milestone[]
+  ): Promise<Task | undefined> {
+    const stat = fs.statSync(filePath);
+    const cached = this.taskCache.get(filePath);
+    let task: Task | undefined;
+    if (cached && cached.mtimeMs === stat.mtimeMs) {
+      task = cached.task;
+    } else {
+      task = await this.parseTaskFile(filePath);
+      if (task) this.taskCache.set(filePath, { mtimeMs: stat.mtimeMs, task });
+    }
+    if (task) {
+      task.milestone = this.resolveMilestoneValue(task.milestone, milestones);
+      task.folder = (folderName === 'archive/tasks' ? 'archive' : folderName) as TaskFolder;
+    }
+    return task;
   }
 
   /**
@@ -308,7 +318,23 @@ export class BacklogParser {
    * Get a single task by ID, searching tasks/, then drafts/, then completed/, then archive/tasks/
    */
   async getTask(taskId: string): Promise<Task | undefined> {
-    for (const folder of ['tasks', 'drafts', 'completed', 'archive/tasks']) {
+    const folders = ['tasks', 'drafts', 'completed', 'archive/tasks'];
+    // Folders scanned before answer from their index: the first folder holding the id wins.
+    if (folders.every((f) => this.folderIndex.has(f))) {
+      const milestones = this.getMilestonesFromFiles();
+      for (const folder of folders) {
+        const filePath = this.folderIndex.get(folder)!.get(taskId);
+        if (!filePath) continue;
+        try {
+          const task = await this.loadTaskFile(filePath, folder, milestones);
+          if (task?.id === taskId) return task;
+        } catch {
+          // The file moved or went away: rescan below.
+        }
+        break;
+      }
+    }
+    for (const folder of folders) {
       const tasks = await this.getTasksFromFolder(folder);
       const found = tasks.find((t) => t.id === taskId);
       if (found) return found;

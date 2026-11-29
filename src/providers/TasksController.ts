@@ -11,7 +11,7 @@ import {
   getReadOnlyTaskContext,
 } from '../core/types';
 import * as fs from 'fs';
-import { BacklogParser, computeSubtasks } from '../core/BacklogParser';
+import { BacklogParser } from '../core/BacklogParser';
 import { BacklogWriter } from '../core/BacklogWriter';
 import { TaskDetailProvider } from './TaskDetailProvider';
 import { StatusCallbackRunner } from '../core/StatusCallbackRunner';
@@ -19,6 +19,7 @@ import { detectIntegration } from '../core/AgentIntegrationDetector';
 import { BacklogCli } from '../core/BacklogCli';
 import { lastSevenDays } from '../core/recentActivity';
 import { perfEnabled, perfLog } from '../core/perfLog';
+import { buildBoardTasks } from '../core/boardPayload';
 
 export type TasksViewMode =
   | 'kanban'
@@ -244,56 +245,13 @@ export class TasksController {
           this.parser.getArchivedTasks(),
         ]);
 
-      // Compute subtask relationships from parentTaskId fields
-      computeSubtasks(tasks);
-
       // The last configured status is treated as the "done" status
       const doneStatus = statuses.length > 0 ? statuses[statuses.length - 1] : 'Done';
-      const completedTaskIds = new Set(completedTasks.map((task) => task.id));
-      const archivedTaskIds = new Set(archivedTasks.map((task) => task.id));
-
-      // Build reverse dependency map and task-by-id lookup once — O(n)
-      const taskById = new Map<string, Task>();
-      const reverseDeps = new Map<string, string[]>();
-      for (const task of tasks) {
-        taskById.set(task.id, task);
-        for (const depId of task.dependencies) {
-          let blocked = reverseDeps.get(depId);
-          if (!blocked) {
-            blocked = [];
-            reverseDeps.set(depId, blocked);
-          }
-          blocked.push(task.id);
-        }
-      }
-
-      const tasksWithBlocks = tasks.map((task) => {
-        const enhanced: Task & {
-          blocksTaskIds?: string[];
-          subtaskProgress?: { total: number; done: number };
-          blockingDependencyIds?: string[];
-        } = {
-          ...task,
-          blocksTaskIds: reverseDeps.get(task.id) || [],
-        };
-        const blockingDependencyIds = task.dependencies.filter((depId) => {
-          if (completedTaskIds.has(depId) || archivedTaskIds.has(depId)) return false;
-          const depTask = taskById.get(depId);
-          if (!depTask) return true;
-          return depTask.status !== doneStatus;
-        });
-        if (blockingDependencyIds.length > 0) {
-          enhanced.blockingDependencyIds = blockingDependencyIds;
-        }
-        if (task.subtasks && task.subtasks.length > 0) {
-          const total = task.subtasks.length;
-          const done = task.subtasks.filter((childId) => {
-            const child = taskById.get(childId);
-            return child?.status === doneStatus;
-          }).length;
-          enhanced.subtaskProgress = { total, done };
-        }
-        return enhanced;
+      const tasksWithBlocks = buildBoardTasks(tasks, {
+        doneStatus,
+        completedIds: new Set(completedTasks.map((task) => task.id)),
+        archivedIds: new Set(archivedTasks.map((task) => task.id)),
+        withDescription: true,
       });
 
       // Send initial state along with data

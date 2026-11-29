@@ -77,6 +77,19 @@ export interface Task {
   blockingDependencyIds?: string[]; // Dependency IDs currently blocking this task in views
 }
 
+/** Task body fields the board cards never read; only detail and preview load them. */
+export type BoardBodyField =
+  | 'acceptanceCriteria'
+  | 'definitionOfDone'
+  | 'implementationPlan'
+  | 'implementationNotes'
+  | 'finalSummary';
+
+/** A board card: a task without its body fields, plus what the board computes for it. */
+export type BoardTask = Omit<Task, BoardBodyField> & {
+  subtaskProgress?: { total: number; done: number };
+};
+
 /**
  * Returns true when a task should be treated as read-only in the UI.
  * Cross-branch/remote tasks are view-only and must not allow mutations.
@@ -272,7 +285,8 @@ export type DataSourceMode = 'local-only' | 'cross-branch';
  * Message from extension to webview
  */
 export type ExtensionMessage =
-  | { type: 'tasksUpdated'; tasks: Task[]; perf?: boolean }
+  | { type: 'tasksUpdated'; tasks: BoardTask[]; perf?: boolean }
+  | { type: 'tasksPatched'; upserts: BoardTask[]; removedIds: string[]; perf?: boolean }
   | { type: 'taskUpdated'; task: Task }
   | { type: 'milestonesUpdated'; milestones: Milestone[] }
   | { type: 'statusesUpdated'; statuses: string[] }

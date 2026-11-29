@@ -368,6 +368,46 @@ describe('ordinalUtils', () => {
       });
     });
 
+    describe('equal-ordinal neighbours', () => {
+      const apply = (cards: CardData[], updates: { taskId: string; ordinal: number }[]) =>
+        sortCardsByOrdinal(
+          cards.map((c) => ({
+            ...c,
+            ordinal: updates.find((u) => u.taskId === c.taskId)?.ordinal ?? c.ordinal,
+          }))
+        ).map((c) => c.taskId);
+
+      it('Equal neighbours: a drop between two cards at 5000 sorts between them', () => {
+        const column: CardData[] = [
+          { taskId: 'A', ordinal: 5000 },
+          { taskId: 'B', ordinal: 5000 },
+        ];
+        const dropped: CardData = { taskId: 'X', ordinal: undefined };
+        const updates = calculateOrdinalsForDrop(column, dropped, 1);
+        expect(apply([...column, dropped], updates)).toEqual(['A', 'X', 'B']);
+      });
+
+      it('Renumber stays local: no update for a card outside the equal run', () => {
+        const column: CardData[] = [
+          { taskId: 'P', ordinal: 1000 },
+          { taskId: 'A', ordinal: 5000 },
+          { taskId: 'B', ordinal: 5000 },
+          { taskId: 'C', ordinal: 5000 },
+          { taskId: 'N', ordinal: 9000 },
+        ];
+        const dropped: CardData = { taskId: 'X', ordinal: 20000 };
+        const updates = calculateOrdinalsForDrop([...column, dropped], dropped, 2);
+        const touched = updates.map((u) => u.taskId);
+        expect(touched).not.toContain('P');
+        expect(touched).not.toContain('N');
+        expect(apply([...column, dropped], updates)).toEqual(['P', 'A', 'X', 'B', 'C', 'N']);
+        for (const u of updates) {
+          expect(u.ordinal).toBeGreaterThan(1000);
+          expect(u.ordinal).toBeLessThan(9000);
+        }
+      });
+    });
+
     describe('ordinal precision and spacing', () => {
       it('should use default step of 1000 when no ceiling', () => {
         const existingCards: CardData[] = [{ taskId: 'A', ordinal: 1000 }];
