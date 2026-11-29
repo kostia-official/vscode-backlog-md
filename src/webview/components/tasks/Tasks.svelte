@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { getReadOnlyTaskContext, type Task, type Milestone, type TaskStatus, type DashboardStats, type TabMode, type BacklogDocument, type BacklogDecision, type TaskIdDisplayMode } from '../../lib/types';
+  import { getReadOnlyTaskContext, type Task, type BoardTask, type Milestone, type TaskStatus, type DashboardStats, type TabMode, type BacklogDocument, type BacklogDecision, type TaskIdDisplayMode } from '../../lib/types';
   import { vscode, onMessage } from '../../stores/vscode.svelte';
   import KanbanBoard from '../kanban/KanbanBoard.svelte';
   import ListView from '../list/ListView.svelte';
@@ -13,8 +13,7 @@
   import Toast from '../shared/Toast.svelte';
   import KeyboardShortcutsPopup from '../shared/KeyboardShortcutsPopup.svelte';
   import { onMount } from 'svelte';
-  import type { BoardTask } from '../../../core/types';
-  import { initialBoard, setDoneStatus, applyFull, applyPatch, setPending, clearPending, showMoreDone, visibleTasks } from '../../lib/boardState';
+  import { initialBoard, setDoneStatus, applyFull, applyPatch, setPending, clearPending, confirmPending, showMoreDone, visibleTasks } from '../../lib/boardState';
 
   interface StatusColumn {
     status: string;
@@ -118,7 +117,11 @@
         }
         break;
 
-      // Success keeps the drop pending: the patch with the new order may still be on its way
+      // Success keeps the drop shown until the next server data, which then wins
+      case 'taskUpdateSuccess':
+        board = confirmPending(board, [message.taskId]);
+        break;
+
       case 'taskUpdateError':
         board = clearPending(board, [message.taskId]);
         showToast(message.message || 'Failed to update task');

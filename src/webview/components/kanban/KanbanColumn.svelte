@@ -4,8 +4,7 @@
 </script>
 
 <script lang="ts">
-  import { isReadOnlyTask, type Task, type TaskIdDisplayMode } from '../../lib/types';
-  import type { BoardTask } from '../../../core/types';
+  import { isReadOnlyTask, type Task, type BoardTask, type TaskIdDisplayMode } from '../../lib/types';
   import TaskCard from '../shared/TaskCard.svelte';
   import { DONE_PAGE } from '../../lib/boardState';
   import {
@@ -95,7 +94,14 @@
     if (!taskListElement) return;
 
     const dropTarget = getDropTarget(taskListElement, e, draggingCard);
-    dropIndicatorIndex = dropTarget ? getDropIndex(taskListElement, dropTarget, draggingCard) : renderedTasks.length;
+    if (!dropTarget) {
+      dropIndicatorIndex = renderedTasks.length;
+      return;
+    }
+    // The indicator is drawn among the rendered cards, which include a card dragged in this column
+    const index = getDropIndex(taskListElement, dropTarget, draggingCard);
+    const draggedAt = renderedTasks.findIndex((t) => t.id === draggingCard.dataset.taskId);
+    dropIndicatorIndex = draggedAt !== -1 && draggedAt <= index ? index + 1 : index;
   }
 
   function handleDragLeave(e: DragEvent) {
@@ -121,7 +127,6 @@
     }
 
     const draggingCard = findDraggedCard(taskId);
-    draggedTaskId = null;
     if (!draggingCard) return;
 
     const dropTarget = getDropTarget(taskListElement, e, draggingCard);
@@ -198,7 +203,7 @@
       {#if dropIndicatorIndex === index}
         <div class="drop-indicator"></div>
       {/if}
-      <TaskCard {task} {taskIdDisplay} isActiveEdited={activeEditedTaskId === task.id} {onSelectTask} {onOpenTask} {onReadOnlyDragAttempt} ondragstart={() => (draggedTaskId = task.id)} />
+      <TaskCard {task} {taskIdDisplay} isActiveEdited={activeEditedTaskId === task.id} {onSelectTask} {onOpenTask} {onReadOnlyDragAttempt} ondragstart={() => (draggedTaskId = task.id)} ondragend={() => (draggedTaskId = null)} />
     {/each}
     {#if dropIndicatorIndex === renderedTasks.length}
       <div class="drop-indicator"></div>

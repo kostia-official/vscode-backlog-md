@@ -30,7 +30,7 @@ const tasks: SlimTask[] = [
   ...Array.from({ length: 60 }, (_, i) => doneTask(i + 1)),
 ];
 
-async function open(page: Page) {
+async function open(page: Page, board: SlimTask[] = tasks) {
   // Cards animate in; a drag that starts mid-animation misses its target
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await installVsCodeMock(page);
@@ -38,7 +38,7 @@ async function open(page: Page) {
   await page.waitForTimeout(100);
   await postMessageToWebview(page, { type: 'viewModeChanged', viewMode: 'kanban' });
   await postMessageToWebview(page, { type: 'statusesUpdated', statuses: STATUSES });
-  await postMessageToWebview(page, { type: 'tasksUpdated', tasks });
+  await postMessageToWebview(page, { type: 'tasksUpdated', tasks: board });
   await expect(page.locator('[data-testid="task-A"]')).toBeVisible();
   await clearPostedMessages(page);
 }
@@ -114,6 +114,47 @@ test.describe('Board drag', () => {
     });
     await expect.poll(() => ids(page, 'Backlog')).toEqual(['A', 'B', 'C']);
     expect(await ids(page, 'In Progress')).toEqual(['P']);
+  });
+
+  test('one error undoes every card of a status drop', async ({ page }) => {
+    const noOrdinal = (id: string) => ({ ...card(id, 'In Progress', 0), ordinal: undefined });
+    await open(page, [card('A', 'Backlog', 1000), noOrdinal('Q1'), noOrdinal('Q2')]);
+    await dropOn(page, 'A', task(page, 'Q2'), 'bottom');
+    await expect.poll(() => ids(page, 'In Progress')).toEqual(['Q1', 'Q2', 'A']);
+    const [msg] = await posted(page, 'updateTaskStatus');
+    expect(msg.additionalOrdinalUpdates.length).toBeGreaterThan(0);
+    await expect(task(page, 'Q1')).toHaveAttribute('data-ordinal', /\d/);
+    await postMessageToWebview(page, {
+      type: 'taskUpdateError',
+      taskId: 'A',
+      originalStatus: 'Backlog',
+      message: 'Failed to move A',
+    });
+    await expect.poll(() => ids(page, 'Backlog')).toEqual(['A']);
+    await expect(task(page, 'Q1')).not.toHaveAttribute('data-ordinal', /\d/);
+    await expect(task(page, 'Q2')).not.toHaveAttribute('data-ordinal', /\d/);
+  });
+
+  test('dragging down, the indicator is where the card lands', async ({ page }) => {
+    const box = (await task(page, 'C').boundingBox())!;
+    await task(page, 'A').hover();
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2, box.y + 5, { steps: 5 });
+    await page.mouse.move(box.x + box.width / 2, box.y + 6);
+    const order = () =>
+      page
+        .locator('[data-testid="task-list-Backlog"] > *')
+        .evaluateAll((els) =>
+          els.map((e) =>
+            e.classList.contains('drop-indicator') ? '|' : (e as HTMLElement).dataset.taskId
+          )
+        );
+    await expect.poll(order).toEqual(['A', 'B', '|', 'C']);
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    // The same drop lands where the indicator was
+    await dropOn(page, 'A', task(page, 'C'), 'top');
+    await expect.poll(() => ids(page, 'Backlog')).toEqual(['B', 'A', 'C']);
   });
 
   test('Drag into Done', async ({ page }) => {

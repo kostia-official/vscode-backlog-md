@@ -4,6 +4,7 @@
     getReadOnlyTaskContext,
     boardKey,
     type Task,
+    type BoardTask,
     type Milestone,
     type TaskIdDisplayMode,
   } from '../../lib/types';
@@ -21,10 +22,9 @@
   import LabelChip from '../shared/LabelChip.svelte';
   import BugBadge from '../shared/BugBadge.svelte';
 
-  type TaskWithBlocks = import('../../../core/types').BoardTask;
 
   interface Props {
-    tasks: TaskWithBlocks[];
+    tasks: BoardTask[];
     statuses: string[];
     milestones: Milestone[];
     taskIdDisplay: TaskIdDisplayMode;
@@ -45,7 +45,7 @@
     onPriorityChange: (priority: string) => void;
     onSearchChange: (query: string) => void;
     onReorderTasks?: (updates: Array<{ taskId: string; ordinal: number }>) => void;
-    onReadOnlyDragAttempt?: (task: TaskWithBlocks) => void;
+    onReadOnlyDragAttempt?: (task: BoardTask) => void;
   }
 
   let {
@@ -88,8 +88,6 @@
     }
     return null;
   }
-
-  const taskRowKey = boardKey;
 
   // Get unique milestones from tasks (for dropdown)
   let taskMilestones = $derived([...new Set(tasks.map((t) => t.milestone).filter(Boolean))] as string[]);
@@ -186,10 +184,10 @@
   });
 
   // Build hierarchical display list: insert subtasks directly after their parent
-  type DisplayEntry = { task: TaskWithBlocks; isSubtask: boolean; isGhostParent: boolean };
+  type DisplayEntry = { task: BoardTask; isSubtask: boolean; isGhostParent: boolean };
   let displayTasks = $derived.by((): DisplayEntry[] => {
     // Build a lookup of parentTaskId -> children present in sortedTasks
-    const childrenByParent: Record<string, TaskWithBlocks[]> = {};
+    const childrenByParent: Record<string, BoardTask[]> = {};
     const subtaskIds: Record<string, true> = {};
 
     for (const task of sortedTasks) {
@@ -229,7 +227,7 @@
       if (sortedTaskIds.has(parentId)) continue; // parent already in list
       const parentTask = taskLookup.get(parentId);
       if (parentTask) {
-        result.push({ task: parentTask as TaskWithBlocks, isSubtask: false, isGhostParent: true });
+        result.push({ task: parentTask as BoardTask, isSubtask: false, isGhostParent: true });
         for (const child of children) {
           result.push({ task: child, isSubtask: true, isGhostParent: false });
         }
@@ -258,7 +256,7 @@
     }
   }
 
-  function handleRowKeydown(e: KeyboardEvent, task: TaskWithBlocks) {
+  function handleRowKeydown(e: KeyboardEvent, task: BoardTask) {
     if (e.key === ' ') {
       e.preventDefault();
       onSelectTask(task.id, { filePath: task.filePath, source: task.source, branch: task.branch });
@@ -390,12 +388,12 @@
     handleDragEnd();
   }
 
-  function handleRowClickGuarded(task: TaskWithBlocks) {
+  function handleRowClickGuarded(task: BoardTask) {
     if (justDragged) return;
     onSelectTask(task.id, { filePath: task.filePath, source: task.source, branch: task.branch });
   }
 
-  function handleRowDoubleClick(task: TaskWithBlocks) {
+  function handleRowDoubleClick(task: BoardTask) {
     onOpenTask(task.id, { filePath: task.filePath, source: task.source, branch: task.branch });
   }
 
@@ -522,7 +520,7 @@
           ondragleave={handleDragLeave}
           ondrop={handleDrop}
         >
-          {#each displayTasks as { task, isSubtask, isGhostParent } (taskRowKey(task))}
+          {#each displayTasks as { task, isSubtask, isGhostParent } (boardKey(task))}
             {@const blockerCount = task.blockingDependencyIds?.length ?? 0}
             {@const isReadOnly = isReadOnlyTask(task)}
             <tr

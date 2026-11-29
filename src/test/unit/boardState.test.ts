@@ -5,6 +5,7 @@ import {
   applyFull,
   applyPatch,
   clearPending,
+  confirmPending,
   initialBoard,
   setDoneStatus,
   setPending,
@@ -84,6 +85,32 @@ describe('boardState', () => {
     const branch = card('A', 'Done', { filePath: '/branch/A.md', source: 'local-branch' });
     const s = setPending(board([local, branch]), [{ taskId: 'A', status: 'In Progress' }]);
     expect(visibleTasks(s).map((t) => t.status)).toEqual(['In Progress', 'Done']);
+  });
+
+  it('after the host confirms a drop, the next server data wins even when it differs', () => {
+    let s = setPending(board([card('A', 'Backlog')]), [{ taskId: 'A', status: 'In Progress' }]);
+    s = applyPatch(s, [card('A', 'Backlog', { title: 'x' })], []);
+    expect(shown(s, 'A').status).toBe('In Progress');
+    s = confirmPending(s, ['A']);
+    s = applyPatch(s, [card('A', 'Done')], []);
+    expect(shown(s, 'A').status).toBe('Done');
+    expect(s.pending.size).toBe(0);
+  });
+
+  it('a failure for one card of a drop undoes every card of that drop', () => {
+    let s = board([card('A', 'Backlog', { ordinal: 1 }), card('B', 'In Progress', { ordinal: 1 })]);
+    s = setPending(s, [
+      { taskId: 'A', status: 'In Progress', ordinal: 2 },
+      { taskId: 'B', ordinal: 3 },
+    ]);
+    s = clearPending(s, ['A']);
+    expect(s.pending.size).toBe(0);
+  });
+
+  it('a subtask turning Done does not grow the shown count', () => {
+    let s = board([card('S', 'Backlog', { parentTaskId: 'P' })]);
+    s = applyPatch(s, [card('S', 'Done', { parentTaskId: 'P' })], []);
+    expect(s.doneShown).toBe(50);
   });
 
   it('showMoreDone adds 50', () => {

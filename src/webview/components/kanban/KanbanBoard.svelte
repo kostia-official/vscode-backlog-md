@@ -1,6 +1,5 @@
 <script lang="ts">
-  import type { Task, Milestone, TaskIdDisplayMode } from '../../lib/types';
-  import type { BoardTask } from '../../../core/types';
+  import type { Task, BoardTask, Milestone, TaskIdDisplayMode } from '../../lib/types';
   import KanbanColumn from './KanbanColumn.svelte';
   import MilestoneSection from './MilestoneSection.svelte';
   import {
@@ -11,7 +10,6 @@
     type CardData,
   } from '../../../core/ordinalUtils';
 
-  type TaskWithBlocks = BoardTask;
 
   interface StatusColumn {
     status: string;
@@ -19,7 +17,7 @@
   }
 
   interface Props {
-    tasks: TaskWithBlocks[];
+    tasks: BoardTask[];
     columns: StatusColumn[];
     milestoneGrouping: boolean;
     configMilestones: Milestone[];
@@ -77,8 +75,8 @@
 
   // Group tasks by milestone
   let milestoneGroups = $derived.by(() => {
-    const milestoneMap: Record<string, TaskWithBlocks[]> = {};
-    const uncategorized: TaskWithBlocks[] = [];
+    const milestoneMap: Record<string, BoardTask[]> = {};
+    const uncategorized: BoardTask[] = [];
     const milestoneLabels = new Map(configMilestones.map((milestone) => [milestone.id, milestone.name]));
 
     // Groups come from every task, so a label filter empties a group instead of removing it
@@ -220,7 +218,7 @@
   <div class="kanban-board">
     {#each columns as col, i (col.status)}
       {@const columnTasks = shownTasks.filter((t) => t.status.toLowerCase() === col.status.toLowerCase())}
-      {@const isDone = i === columns.length - 1}
+      {@const isDone = i === columns.length - 1 && isDateSortedStatus(col.status)}
       <KanbanColumn
         status={col.status}
         label={col.label}

@@ -18,6 +18,7 @@ export type TabMode =
  */
 export type {
   Task,
+  BoardTask,
   TaskStatus,
   TaskPriority,
   TaskIdDisplayMode,

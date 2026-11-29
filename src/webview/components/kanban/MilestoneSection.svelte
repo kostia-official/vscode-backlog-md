@@ -1,8 +1,7 @@
 <script lang="ts">
-  import type { Task, Milestone, TaskIdDisplayMode } from '../../lib/types';
+  import type { Task, BoardTask, Milestone, TaskIdDisplayMode } from '../../lib/types';
   import KanbanColumn from './KanbanColumn.svelte';
 
-  import type { BoardTask } from '../../../core/types';
 
   interface StatusColumn {
     status: string;

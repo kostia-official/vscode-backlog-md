@@ -1,10 +1,15 @@
-import { boardKey, isReadOnlyTask, type BoardTask } from '../../core/types';
+import { boardKey, isReadOnlyTask, type BoardTask } from './types';
 
-/** What a drop asked for, shown until server data for that task matches it or the write fails. */
+/**
+ * What a drop asked for, shown until server data matches it, the write fails, or server data
+ * arrives after the host confirmed the write. `drop` names the drop, so a failure undoes all of it.
+ */
 export interface Pending {
   status: string;
   ordinal?: number;
   doneAt?: string;
+  drop: string;
+  confirmed?: boolean;
 }
 
 export interface BoardState {
@@ -52,18 +57,21 @@ export function visibleTasks(state: BoardState): BoardTask[] {
 function next(
   prev: BoardState,
   byKey: Map<string, BoardTask>,
-  pending: Map<string, Pending>
+  pending: Map<string, Pending>,
+  fromServer: boolean
 ): BoardState {
   pending = new Map(pending);
   for (const [id, p] of pending) {
     const task = editable(byKey, id);
     const ordinalOk = p.ordinal === undefined || task?.ordinal === p.ordinal;
-    if (task && same(task.status, p.status) && ordinalOk) pending.delete(id);
+    const matched = task && same(task.status, p.status) && ordinalOk;
+    if (matched || (fromServer && p.confirmed)) pending.delete(id);
   }
+  // Subtasks are not on the board; cards a label filter hides still count (the filter is not here)
   let turnedDone = 0;
   for (const [key, task] of byKey) {
     const before = prev.byKey.get(key);
-    if (!before) continue;
+    if (!before || task.parentTaskId) continue;
     const wasDone = same(show(before, prev.pending).status, prev.doneStatus);
     if (!wasDone && same(show(task, pending).status, prev.doneStatus)) turnedDone++;
   }
@@ -71,7 +79,7 @@ function next(
 }
 
 export function applyFull(state: BoardState, tasks: BoardTask[]): BoardState {
-  return next(state, new Map(tasks.map((t) => [boardKey(t), t])), state.pending);
+  return next(state, new Map(tasks.map((t) => [boardKey(t), t])), state.pending, true);
 }
 
 export function applyPatch(
@@ -82,7 +90,7 @@ export function applyPatch(
   const byKey = new Map(state.byKey);
   for (const key of removedKeys) byKey.delete(key);
   for (const t of upserts) byKey.set(boardKey(t), t);
-  return next(state, byKey, state.pending);
+  return next(state, byKey, state.pending, true);
 }
 
 /** A drop: each update keeps its task's shown status unless it names a new one. */
@@ -91,23 +99,38 @@ export function setPending(
   updates: Array<{ taskId: string; status?: string; ordinal?: number }>
 ): BoardState {
   const pending = new Map(state.pending);
+  const drop = updates[0]?.taskId ?? '';
   for (const u of updates) {
     const task = editable(state.byKey, u.taskId);
     if (!task) continue;
     const status = u.status ?? show(task, state.pending).status;
-    const entry: Pending = { status };
+    const entry: Pending = { status, drop };
     if (u.ordinal !== undefined) entry.ordinal = u.ordinal;
     if (same(status, state.doneStatus) && !same(task.status, status)) {
       entry.doneAt = new Date().toISOString();
     }
     pending.set(u.taskId, entry);
   }
-  return next(state, state.byKey, pending);
+  return next(state, state.byKey, pending, false);
 }
 
+function dropsOf(state: BoardState, ids: string[]): Set<string> {
+  return new Set(ids.flatMap((id) => state.pending.get(id)?.drop ?? []));
+}
+
+/** A failed write: every card of the drops these ids belong to goes back to server data. */
 export function clearPending(state: BoardState, ids: string[]): BoardState {
-  const pending = new Map(state.pending);
-  for (const id of ids) pending.delete(id);
+  const drops = dropsOf(state, ids);
+  const pending = new Map([...state.pending].filter(([, p]) => !drops.has(p.drop)));
+  return { ...state, pending };
+}
+
+/** The host wrote the drop: the next server data for it wins, matching or not. */
+export function confirmPending(state: BoardState, ids: string[]): BoardState {
+  const drops = dropsOf(state, ids);
+  const pending = new Map(
+    [...state.pending].map(([id, p]) => [id, drops.has(p.drop) ? { ...p, confirmed: true } : p])
+  );
   return { ...state, pending };
 }
 

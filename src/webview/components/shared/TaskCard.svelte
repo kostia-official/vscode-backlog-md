@@ -4,8 +4,8 @@
     getReadOnlyTaskContext,
     type Task,
     type TaskIdDisplayMode,
+    type BoardTask,
   } from '../../lib/types';
-  import type { BoardTask } from '../../../core/types';
   import { formatTaskIdForDisplay } from '../../lib/taskIdDisplay';
   import { selectOnFocus } from '../../lib/selectOnFocus';
   import PriorityIcon from './PriorityIcon.svelte';
