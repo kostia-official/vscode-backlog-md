@@ -150,6 +150,29 @@ describe('BoardFeed', () => {
     expect(patch.removedKeys).toEqual(['/b/t-2.md']);
   });
 
+  it('One file changes', async () => {
+    const t = setup(many);
+    await t.feed.load();
+    t.setTasks(many.map((c) => (c.id === 'T-7' ? { ...c, title: 'renamed' } : c)));
+    await t.feed.load();
+    const [patch] = t.of('tasksPatched');
+    expect(patch.upserts.map((c) => [c.id, c.title])).toEqual([['T-7', 'renamed']]);
+    expect(patch.removedKeys).toEqual([]);
+  });
+
+  it('Status change unblocks a dependent', async () => {
+    const blocker = task(1, { status: 'Backlog' });
+    const dependent = task(2, { status: 'Backlog', dependencies: ['T-1'] });
+    const t = setup([blocker, dependent]);
+    await t.feed.load();
+    expect(t.of('tasksUpdated')[0].tasks[1].blockingDependencyIds).toEqual(['T-1']);
+    t.setTasks([{ ...blocker, status: 'Done' }, dependent]);
+    await t.feed.load();
+    const [patch] = t.of('tasksPatched');
+    const card = patch.upserts.find((c) => c.id === 'T-2');
+    expect(card?.blockingDependencyIds ?? []).toEqual([]);
+  });
+
   it('the first load after reset() and a load asked full post the whole board', async () => {
     const t = setup([task(1)]);
     await t.feed.load();
