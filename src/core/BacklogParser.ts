@@ -59,6 +59,7 @@ export class BacklogParser {
   private cachedConfig: BacklogConfig | undefined;
   private cachedConfigMtime: number | undefined;
   private configReportedMtime: number | undefined;
+  private configListener?: (config: BacklogConfig) => void;
   private cachedConfigFilePath: string | undefined;
   private index = new TaskIndex();
 
@@ -312,11 +313,17 @@ export class BacklogParser {
       const config = this.normalizeConfigKeys(raw);
       this.cachedConfig = config;
       this.cachedConfigMtime = mtime;
+      this.configListener?.(config);
       return config;
     } catch (error) {
       this.reportConfig(mtime, () => log.error('error config', error, { path: configPath }));
       return {};
     }
+  }
+
+  /** Called with each config read from disk (not with a cached one); one listener. */
+  onConfigRead(listener: (config: BacklogConfig) => void): void {
+    this.configListener = listener;
   }
 
   /** An empty or broken config is logged once per file version, not on every read. */

@@ -9,7 +9,7 @@ import { BacklogWriter } from './core/BacklogWriter';
 import { TaskCreatePanel } from './providers/TaskCreatePanel';
 import { FileWatcher } from './core/FileWatcher';
 import { readTaskHome } from './core/taskHome';
-import { watchTaskHome, type TaskHomeWatch } from './core/taskHomeWatch';
+import { watchTaskHome } from './core/taskHomeWatch';
 import { activationLine, initLog, log } from './core/log';
 import type { LoadReason } from './providers/BoardFeed';
 import { BacklogCli } from './core/BacklogCli';
@@ -26,7 +26,6 @@ import { detectPackageManager } from './core/AgentIntegrationDetector';
 
 let fileWatcher: FileWatcher | undefined;
 let watcherWiring: WatcherWiring | undefined;
-let taskHomeWatch: TaskHomeWatch | undefined;
 let crossBranchStatusBarItem: vscode.StatusBarItem | undefined;
 let workspaceStatusBarItem: vscode.StatusBarItem | undefined;
 
@@ -106,7 +105,7 @@ export function activate(context: vscode.ExtensionContext) {
   // Initialize file watcher (only if backlog folder exists)
   if (backlogFolder) {
     fileWatcher = new FileWatcher(backlogFolder);
-    if (parser) taskHomeWatch = watchTaskHomeOf(fileWatcher, parser);
+    if (parser) watchTaskHomeOf(fileWatcher, parser);
     context.subscriptions.push(fileWatcher);
   }
 
@@ -123,9 +122,8 @@ export function activate(context: vscode.ExtensionContext) {
   // Both Tasks board surfaces (sidebar + editor tab) are driven together — fan
   // every cross-cutting update out to all of them so they stay in sync.
   const tasksHosts: TasksBoardSurface[] = [tasksProvider, tasksPanelProvider];
-  // Each board load also retries a missing task_home watch; a failed load is logged.
+  // A failed board load is logged with its host and reason.
   const refreshBoards = (reason: LoadReason) => {
-    void taskHomeWatch?.check();
     for (const host of tasksHosts)
       host
         .refresh(reason)
@@ -181,7 +179,7 @@ export function activate(context: vscode.ExtensionContext) {
     // Create new parser and file watcher
     parser = new BacklogParser(root.backlogPath, root.configPath, root.projectRoot);
     fileWatcher = new FileWatcher(root.backlogPath);
-    taskHomeWatch = watchTaskHomeOf(fileWatcher, parser);
+    watchTaskHomeOf(fileWatcher, parser);
     context.subscriptions.push(fileWatcher);
 
     watcherWiring = wireWatcher(fileWatcher, watcherTargets);
@@ -301,7 +299,7 @@ export function activate(context: vscode.ExtensionContext) {
       }
 
       TaskCreatePanel.show(context.extensionUri, writer, parser, activeBacklogPath, {
-        tasksProvider,
+        tasksProvider: { refresh: () => void tasksProvider.refresh('write') },
         taskDetailProvider,
       });
     })
@@ -374,8 +372,8 @@ export function deactivate() {
 }
 
 /** The `task_home` watch of this watcher; it adds nothing once the watcher was replaced. */
-function watchTaskHomeOf(watcher: FileWatcher, parser: BacklogParser): TaskHomeWatch {
-  return watchTaskHome(watcher, parser, () => fileWatcher === watcher);
+function watchTaskHomeOf(watcher: FileWatcher, parser: BacklogParser): void {
+  void watchTaskHome(watcher, parser, () => fileWatcher === watcher);
 }
 
 /** The `activate` line: the board root, its config file and statuses, or that there is none. */

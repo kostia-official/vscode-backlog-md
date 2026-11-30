@@ -29,8 +29,13 @@ export const readOnlyText = (verb: string, task: Task) =>
   `Cannot ${verb}: ${task.id} is read-only from ${getReadOnlyTaskContext(task)}.`;
 
 /** The one task-file write of the board: a `write` line with the file, then the write. */
-export async function writeTask(host: BoardWriteHost, taskId: string, fields: Partial<Task>) {
-  const task = await host.parser.getTask(taskId);
+export async function writeTask(
+  host: BoardWriteHost,
+  taskId: string,
+  fields: Partial<Task>,
+  task?: Task
+) {
+  task ??= await host.parser.getTask(taskId);
   log.info('write', { id: taskId, path: task?.filePath ?? null, fields });
   await host.writer.updateTask(taskId, fields, host.parser);
 }
@@ -117,7 +122,8 @@ export async function updateTaskStatus(
     return;
   }
   try {
-    await writeTask(host, taskId, ordinal === undefined ? { status } : { status, ordinal });
+    const fields = ordinal === undefined ? { status } : { status, ordinal };
+    await writeTask(host, taskId, fields, task);
   } catch (error) {
     log.error('error write', error, { id: taskId, status });
     host.noteWrite();
@@ -182,7 +188,7 @@ export async function updateTask(host: BoardWriteHost, taskId: string, fields: P
   if (Object.keys(updates).length === 0) return;
 
   try {
-    await writeTask(host, taskId, updates);
+    await writeTask(host, taskId, updates, task);
     host.post({ type: 'taskUpdateSuccess', taskId });
   } catch (error) {
     log.error('error write', error, { id: taskId, fields: updates });
