@@ -3,6 +3,7 @@ import * as path from 'path';
 import * as yaml from 'js-yaml';
 import type { BacklogDecision, BacklogDocument, DecisionStatus, DocumentType } from './types';
 import { normalizeDateValue, normalizeStringArray } from './taskContentParser';
+import { log } from './log';
 
 /**
  * Get all documents from backlog/docs/ (supports subdirectories)
@@ -19,7 +20,7 @@ export function getDocuments(backlogPath: string): BacklogDocument[] {
       const doc = parseDocumentFile(filePath);
       if (doc) documents.push(doc);
     } catch (error) {
-      console.error(`[Backlog.md Parser] Error parsing document file ${filePath}:`, error);
+      log.error('error document file', error, { path: filePath });
     }
   }
 
@@ -42,7 +43,7 @@ export function getDecisions(backlogPath: string): BacklogDecision[] {
       const decision = parseDecisionFile(filePath);
       if (decision) decisions.push(decision);
     } catch (error) {
-      console.error(`[Backlog.md Parser] Error parsing decision file ${file}:`, error);
+      log.error('error decision file', error, { path: path.join(decisionsPath, file) });
     }
   }
 
@@ -127,10 +128,7 @@ export function parseDocumentContent(
           doc.updatedAt = normalizeDateValue(fm.updated_date || fm.updated);
       }
     } catch (error) {
-      console.error(
-        `[Backlog.md Parser] Error parsing document frontmatter in ${filePath}:`,
-        error
-      );
+      log.error('error document frontmatter', error, { path: filePath });
     }
   }
 
@@ -203,10 +201,7 @@ export function parseDecisionContent(
         if (fm.status) decision.status = String(fm.status).toLowerCase() as DecisionStatus;
       }
     } catch (error) {
-      console.error(
-        `[Backlog.md Parser] Error parsing decision frontmatter in ${filePath}:`,
-        error
-      );
+      log.error('error decision frontmatter', error, { path: filePath });
     }
   }
 

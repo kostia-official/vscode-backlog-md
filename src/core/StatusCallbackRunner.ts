@@ -1,5 +1,6 @@
 import { exec } from 'child_process';
 import * as path from 'path';
+import { log } from './log';
 
 /**
  * Executes onStatusChange callbacks when a task's status changes.
@@ -42,8 +43,7 @@ export class StatusCallbackRunner {
     return new Promise<void>((resolve) => {
       exec(command, { cwd: workDir, timeout: 30000 }, (error, _stdout, stderr) => {
         if (error) {
-          console.error(`[Backlog.md] onStatusChange callback failed: ${error.message}`);
-          if (stderr) console.error(`[Backlog.md] stderr: ${stderr}`);
+          log.error('error status callback', error, { command, stderr });
         }
         // Always resolve — callback failure should not block the status update
         resolve();

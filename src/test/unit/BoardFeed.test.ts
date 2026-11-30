@@ -1,8 +1,10 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { BoardFeed } from '../../providers/BoardFeed';
 import type { BacklogParser } from '../../core/BacklogParser';
 import type { ExtensionMessage, Task } from '../../core/types';
 import type { TasksViewMode } from '../../providers/TasksController';
+import { initLog } from '../../core/log';
+import { fakeLog } from './helpers/fakeLog';
 
 const task = (n: number, extra: Partial<Task> = {}): Task => ({
   id: `T-${n}`,
@@ -43,6 +45,7 @@ function setup(initial: Task[], mode: TasksViewMode = 'kanban') {
     getMilestones: vi.fn(async () => []),
   } as unknown as BacklogParser;
   const feed = new BoardFeed({
+    host: () => 'sidebar',
     parser: () => parser,
     ready: () => state.ready,
     mode: () => state.mode,
@@ -265,5 +268,84 @@ describe('BoardFeed', () => {
     expect(t.parser[loader]).toHaveBeenCalled();
     expect(t.of('tasksUpdated')[0].tasks.map((c) => c.id)).toEqual([id]);
     expect(t.of('draftCountUpdated')).toEqual([{ type: 'draftCountUpdated', count: 1 }]);
+  });
+});
+
+describe('BoardFeed load line', () => {
+  afterEach(() => initLog(undefined));
+
+  it('A load writes its line', async () => {
+    const log = fakeLog();
+    const t = setup([
+      task(1, { status: 'Backlog' }),
+      task(2, { status: 'Backlog' }),
+      task(4, { status: 'Backlog' }),
+      task(5, { status: 'In Progress' }),
+    ]);
+    await t.feed.load({ reason: 'watcher' });
+    const lines = log.find('load', 'info');
+    expect(lines).toHaveLength(1);
+    const fields = log.fields(lines[0].line);
+    expect(fields).toMatchObject({
+      host: 'sidebar',
+      mode: 'kanban',
+      kind: 'full',
+      reasons: ['watcher'],
+      statuses: ['Backlog', 'In Progress', 'Done'],
+      cards: 4,
+      changed: 4,
+    });
+    expect(fields.counts).toContain('Backlog=3');
+    expect(fields.counts).toContain('In Progress=1');
+    expect(typeof fields.ms).toBe('number');
+  });
+
+  it('An unchanged load still writes its line', async () => {
+    const log = fakeLog();
+    const t = setup([task(1)]);
+    await t.feed.load();
+    t.posted.length = 0;
+    await t.feed.load({ reason: 'timer' });
+    expect(t.of('tasksPatched')).toHaveLength(0);
+    expect(t.of('tasksUpdated')).toHaveLength(0);
+    const last = log.fields(log.find('load').at(-1)!.line);
+    expect(last).toMatchObject({ kind: 'patch', changed: 0, reasons: ['timer'] });
+  });
+
+  it('Two reasons merged into one load', async () => {
+    const log = fakeLog();
+    const t = setup([task(1)]);
+    const release = t.hold();
+    const first = t.feed.load({ reason: 'webview' });
+    await vi.waitFor(() => expect(t.parser.getTasks).toHaveBeenCalledTimes(1));
+    const watcher = t.feed.load({ reason: 'watcher' });
+    const focus = t.feed.load({ reason: 'focus' });
+    release();
+    await Promise.all([first, watcher, focus]);
+    expect(t.parser.getTasks).toHaveBeenCalledTimes(2);
+    const reasons = log.find('load').map((l) => log.fields(l.line).reasons);
+    expect(reasons).toEqual([['webview'], ['watcher', 'focus']]);
+  });
+
+  it('The webview is gone during a failed load', async () => {
+    const log = fakeLog();
+    const t = setup([task(1)]);
+    vi.mocked(t.parser.getStatuses).mockRejectedValueOnce(new Error('config gone'));
+    const feed = new BoardFeed({
+      host: () => 'editor',
+      parser: () => t.parser,
+      ready: () => true,
+      mode: () => 'kanban',
+      crossBranch: () => false,
+      post: (m) => {
+        if (m.type === 'error') throw new Error('webview disposed');
+      },
+      before: async () => {},
+      after: () => {},
+    });
+    await expect(feed.load({ reason: 'watcher' })).resolves.toBeUndefined();
+    const errors = log.lines.filter((l) => l.level === 'error').map((l) => log.fields(l.line));
+    expect(errors.map((e) => e.message)).toEqual(['config gone', 'webview disposed']);
+    expect(errors.every((e) => typeof e.stack === 'string')).toBe(true);
   });
 });

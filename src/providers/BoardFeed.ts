@@ -2,12 +2,29 @@ import type { BacklogParser } from '../core/BacklogParser';
 import type { ExtensionMessage, Task } from '../core/types';
 import { buildBoardTasks, diffBoard } from '../core/boardPayload';
 import { perfEnabled, perfLog } from '../core/perfLog';
+import { log } from '../core/log';
 import type { TasksViewMode } from './TasksController';
 
 export type BoardMode = 'kanban' | 'list' | 'drafts' | 'archived';
 const BOARD_MODES: readonly TasksViewMode[] = ['kanban', 'list', 'drafts', 'archived'];
 
+/** Why a load was asked for; a run names every reason merged into it. */
+export type LoadReason =
+  | 'watcher'
+  | 'write'
+  | 'webview'
+  | 'command'
+  | 'mode'
+  | 'config'
+  | 'switch'
+  | 'preview'
+  | 'focus'
+  | 'visible'
+  | 'timer';
+
 export interface BoardFeedDeps {
+  /** The webview host, named in the log. */
+  host(): 'sidebar' | 'editor';
   parser(): BacklogParser | undefined;
   /** False while no webview listens: a load then posts nothing and records nothing. */
   ready(): boolean;
@@ -33,12 +50,14 @@ export class BoardFeed {
   private again = false;
   private forceFull = false;
   private waiters: Array<() => void> = [];
+  private reasons = new Set<LoadReason>();
 
   constructor(private readonly deps: BoardFeedDeps) {}
 
   /** Resolves after the run this call caused has posted, or found nothing to post. */
-  load(opts: { full?: boolean } = {}): Promise<void> {
+  load(opts: { full?: boolean; reason?: LoadReason } = {}): Promise<void> {
     if (opts.full) this.forceFull = true;
+    this.reasons.add(opts.reason ?? 'command');
     const done = new Promise<void>((resolve) => this.waiters.push(resolve));
     if (this.running) this.again = true;
     else void this.loop();
@@ -48,7 +67,7 @@ export class BoardFeed {
   /** A write finished: loads still reading the old files post nothing, a new load follows. */
   noteWrite(): Promise<void> {
     this.writeSeq++;
-    return this.load();
+    return this.load({ reason: 'write' });
   }
 
   /** A new webview: the next load posts the whole board and every side message. */
@@ -65,20 +84,27 @@ export class BoardFeed {
         this.again = false;
         const waiters = this.waiters;
         this.waiters = [];
+        const reasons = [...this.reasons];
+        this.reasons = new Set();
         try {
-          await this.run();
+          await this.run(reasons);
         } catch (error) {
-          console.error('[Backlog.md] Error refreshing Tasks view:', error);
-          this.deps.post({ type: 'error', message: 'Failed to load tasks' });
+          log.error('error load', error, { host: this.deps.host(), reasons });
+          try {
+            this.deps.post({ type: 'error', message: 'Failed to load tasks' });
+          } catch (postError) {
+            log.error('error load: the error post failed', postError, { host: this.deps.host() });
+          }
+        } finally {
+          waiters.forEach((resolve) => resolve());
         }
-        waiters.forEach((resolve) => resolve());
       } while (this.again);
     } finally {
       this.running = false;
     }
   }
 
-  private async run(): Promise<void> {
+  private async run(reasons: LoadReason[]): Promise<void> {
     const parser = this.deps.parser();
     if (!parser) return;
     for (;;) {
@@ -113,7 +139,8 @@ export class BoardFeed {
       side({ type: 'statusesUpdated', statuses });
       side({ type: 'milestonesUpdated', milestones });
       this.profile = mode;
-      this.postCards(cards, full, start);
+      const changed = this.postCards(cards, full, start);
+      this.logLoad({ mode, reasons, full, changed, start }, cards, statuses);
       this.deps.after();
       side({ type: 'draftCountUpdated', count: mode === 'drafts' ? tasks.length : draftCount });
       return;
@@ -127,10 +154,12 @@ export class BoardFeed {
     return parser.getTasks();
   }
 
+  /** Posts the board or its diff; returns the number of changed cards. */
   private postCards(cards: ReturnType<typeof buildBoardTasks>, full: boolean, start: number) {
     const { upserts, removedKeys, nextMap } = diffBoard(full ? new Map() : this.lastPosted, cards);
     this.lastPosted = nextMap;
     const empty = !full && upserts.length === 0 && removedKeys.length === 0;
+    const changed = full ? cards.length : upserts.length + removedKeys.length;
     const perf = perfEnabled();
     const message: ExtensionMessage = full
       ? { type: 'tasksUpdated', tasks: cards }
@@ -140,9 +169,30 @@ export class BoardFeed {
       // A load whose diff is empty posts nothing and logs 0 bytes
       const bytes = empty ? 0 : Buffer.byteLength(JSON.stringify(message));
       const kind = full ? 'full' : 'patch';
-      const changed = full ? cards.length : upserts.length + removedKeys.length;
       perfLog('load', { kind, ms: performance.now() - start, bytes, cards: cards.length, changed });
     }
+    return changed;
+  }
+
+  /** The `load` line: why the load ran and what it found, also when it posted nothing. */
+  private logLoad(
+    run: { mode: BoardMode; reasons: LoadReason[]; full: boolean; changed: number; start: number },
+    cards: ReturnType<typeof buildBoardTasks>,
+    statuses: string[]
+  ): void {
+    const counts = new Map<string, number>(statuses.map((s) => [s, 0]));
+    for (const card of cards) counts.set(card.status, (counts.get(card.status) ?? 0) + 1);
+    log.info('load', {
+      host: this.deps.host(),
+      mode: run.mode,
+      kind: run.full ? 'full' : 'patch',
+      reasons: run.reasons,
+      counts: [...counts].map(([status, n]) => `${status}=${n}`).join(', '),
+      statuses,
+      cards: cards.length,
+      changed: run.changed,
+      ms: Math.round(performance.now() - run.start),
+    });
   }
 
   /** A side message goes out on a full load, else only when it changed since the last post. */

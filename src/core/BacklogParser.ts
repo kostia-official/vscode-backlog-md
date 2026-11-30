@@ -5,6 +5,7 @@ import { Task, Milestone, BacklogConfig, BacklogDocument, BacklogDecision } from
 import { GitBranchService } from './GitBranchService';
 import { CrossBranchTaskLoader } from './CrossBranchTaskLoader';
 import { TaskIndex } from './taskIndex';
+import { log } from './log';
 import { parseTaskContent } from './taskContentParser';
 import {
   MilestoneReader,
@@ -57,6 +58,7 @@ export function computeSubtasks(tasks: Task[]): void {
 export class BacklogParser {
   private cachedConfig: BacklogConfig | undefined;
   private cachedConfigMtime: number | undefined;
+  private configReportedMtime: number | undefined;
   private cachedConfigFilePath: string | undefined;
   private index = new TaskIndex();
 
@@ -129,17 +131,15 @@ export class BacklogParser {
    */
   async getTasksFromFolder(folderName: string): Promise<Task[]> {
     const folderPath = path.join(this.backlogPath, folderName);
-    console.log(`[Backlog.md Parser] Looking for tasks in: ${folderPath}`);
 
     const scanMtime = this.index.mtime(folderPath);
     if (!fs.existsSync(folderPath)) {
-      console.log(`[Backlog.md Parser] Path does not exist: ${folderPath}`);
+      log.debug('scan folder missing', { path: folderPath });
       this.index.record(folderPath, scanMtime, []);
       return [];
     }
 
     const files = fs.readdirSync(folderPath).filter((f) => f.endsWith('.md'));
-    console.log(`[Backlog.md Parser] Found ${files.length} .md files:`, files.slice(0, 5));
     const tasks: Task[] = [];
     const currentPaths = new Set<string>();
     const milestones = this.milestones.fromFiles();
@@ -151,7 +151,7 @@ export class BacklogParser {
         const task = await this.loadTaskFile(filePath, folderName, milestones);
         if (task) tasks.push(task);
       } catch (error) {
-        console.error(`[Backlog.md Parser] Error parsing task file ${file}:`, error);
+        log.error('error task file', error, { path: filePath });
       }
     }
 
@@ -168,9 +168,10 @@ export class BacklogParser {
     for (let i = 0; i < tasks.length; i++) {
       const prevIdx = seenIds.get(tasks[i].id);
       if (prevIdx !== undefined) {
-        console.warn(
-          `[Backlog.md Parser] Duplicate task ID "${tasks[i].id}" in ${folderName}/, keeping latest file`
-        );
+        log.warn('scan duplicate task id, keeping the latest file', {
+          id: tasks[i].id,
+          folder: folderName,
+        });
       }
       seenIds.set(tasks[i].id, i);
     }
@@ -178,9 +179,7 @@ export class BacklogParser {
       seenIds.size === tasks.length ? tasks : [...seenIds.values()].map((idx) => tasks[idx]);
 
     this.index.record(folderPath, scanMtime, dedupedTasks);
-    console.log(
-      `[Backlog.md Parser] Successfully parsed ${dedupedTasks.length} tasks from ${folderName}`
-    );
+    log.debug('scan folder', { path: folderPath, files: files.length, tasks: dedupedTasks.length });
     return dedupedTasks;
   }
 
@@ -296,24 +295,35 @@ export class BacklogParser {
       return {};
     }
 
+    let mtime = -1;
     try {
       // Check mtime for cache invalidation
-      const mtime = fs.statSync(configPath).mtimeMs;
+      mtime = fs.statSync(configPath).mtimeMs;
       if (this.cachedConfig && this.cachedConfigMtime === mtime) {
         return this.cachedConfig;
       }
 
       const content = fs.readFileSync(configPath, 'utf-8');
       const raw = yaml.load(content) as Record<string, unknown> | null;
-      if (!raw) return {};
+      if (!raw) {
+        this.reportConfig(mtime, () => log.warn('config empty', { path: configPath }));
+        return {};
+      }
       const config = this.normalizeConfigKeys(raw);
       this.cachedConfig = config;
       this.cachedConfigMtime = mtime;
       return config;
     } catch (error) {
-      console.error(`[Backlog.md Parser] Error parsing config file:`, error);
+      this.reportConfig(mtime, () => log.error('error config', error, { path: configPath }));
       return {};
     }
+  }
+
+  /** An empty or broken config is logged once per file version, not on every read. */
+  private reportConfig(mtime: number, write: () => void): void {
+    if (this.configReportedMtime === mtime) return;
+    this.configReportedMtime = mtime;
+    write();
   }
 
   /**
@@ -388,7 +398,7 @@ export class BacklogParser {
     // Check if this is a git repository
     const gitService = new GitBranchService(wsRoot);
     if (!(await gitService.isGitRepository())) {
-      console.log('[Backlog.md Parser] Not a git repository, falling back to local-only');
+      log.info('cross-branch off: not a git repository', { root: wsRoot });
       return this.getTasks();
     }
 
@@ -398,10 +408,7 @@ export class BacklogParser {
       return await loader.loadTasksAcrossBranches();
     } catch (error) {
       // Fallback to local-only on git errors
-      console.error(
-        '[Backlog.md Parser] Cross-branch loading failed, falling back to local:',
-        error
-      );
+      log.error('error cross-branch load, using local tasks', error, { root: wsRoot });
       return this.getTasks();
     }
   }

@@ -3,7 +3,8 @@ import { WebviewMessage, ExtensionMessage, DataSourceMode, TaskSource } from '..
 import { BacklogParser } from '../core/BacklogParser';
 import { BacklogWriter } from '../core/BacklogWriter';
 import { perfLog } from '../core/perfLog';
-import { BoardFeed, type BoardMode } from './BoardFeed';
+import { log } from '../core/log';
+import { BoardFeed, type BoardMode, type LoadReason } from './BoardFeed';
 import { reorderTasks, updateTask, updateTaskStatus, type BoardWriteHost } from './boardWrites';
 import { runLifecycle } from './boardLifecycle';
 import { BoardPrefs, tasksViewSettings } from './boardPrefs';
@@ -66,6 +67,7 @@ export class TasksController {
   private workspaceRoot: string | undefined;
   private onSelectTask?: (taskRef: TaskSelectionRef) => void | Promise<void>;
   private readonly feed = new BoardFeed({
+    host: () => this.host.kind,
     parser: () => this.parser,
     ready: () => this.host.isReady(),
     mode: () => this.viewMode,
@@ -137,9 +139,9 @@ export class TasksController {
 
   /**
    * Refresh the board: `full` posts the whole board (the webview asked), else only what changed.
-   * Uses cross-branch loading when configured.
+   * `reason` names the cause in the load line. Uses cross-branch loading when configured.
    */
-  async refresh(opts: { full?: boolean } = {}): Promise<void> {
+  async refresh(opts: { full?: boolean; reason?: LoadReason } = {}): Promise<void> {
     if (!this.host.isReady()) return;
 
     if (!this.parser) {
@@ -157,7 +159,7 @@ export class TasksController {
       if (this.viewMode === 'docs') return await this.refreshDocuments();
       if (this.viewMode === 'decisions') return await this.refreshDecisions();
     } catch (error) {
-      console.error('[Backlog.md] Error refreshing Tasks view:', error);
+      log.error(`error load ${this.viewMode}`, error, { host: this.host.kind });
       this.host.postMessage({ type: 'error', message: 'Failed to load tasks' });
       return;
     }
@@ -194,11 +196,12 @@ export class TasksController {
   async handleMessage(message: WebviewMessage): Promise<void> {
     switch (message.type) {
       case 'refresh':
-        await this.refresh({ full: true });
+        await this.refresh({ full: true, reason: 'webview' });
         break;
 
       case 'perfRender':
         perfLog('render', { ms: message.ms, cards: message.cards });
+        log.info('render', { host: this.host.kind, ms: message.ms, cards: message.cards });
         break;
 
       case 'openTask':
@@ -247,7 +250,11 @@ export class TasksController {
       case 'deleteTask': {
         if (!this.parser || !message.taskId) break;
         await runLifecycle(
-          { parser: this.parser, writer: this.writer, refresh: () => this.refresh() },
+          {
+            parser: this.parser,
+            writer: this.writer,
+            refresh: () => this.refresh({ reason: 'write' }),
+          },
           message.type,
           message.taskId
         );
@@ -260,7 +267,7 @@ export class TasksController {
           const completedTasks = await this.parser.getCompletedTasks();
           this.host.postMessage({ type: 'completedTasksUpdated', tasks: completedTasks });
         } catch (error) {
-          console.error('[Backlog.md] Error loading completed tasks:', error);
+          log.error('error load completed tasks', error, { host: this.host.kind });
           this.host.postMessage({ type: 'error', message: 'Failed to load completed tasks' });
         }
         break;
@@ -386,7 +393,7 @@ export class TasksController {
     else if (mode === 'docs') void this.refreshDocuments();
     else if (mode === 'decisions') void this.refreshDecisions();
     // Every task mode loads: the payload differs (kanban cards carry no description)
-    else void this.refresh();
+    else void this.refresh({ reason: 'mode' });
   }
 
   /** Set the filter in the list view from external command */
@@ -410,7 +417,7 @@ export class TasksController {
       this.host.postMessage({ type: 'activeTabChanged', tab: 'docs' });
       this.host.postMessage({ type: 'documentsUpdated', documents });
     } catch (error) {
-      console.error('[Backlog.md] Error refreshing documents:', error);
+      log.error('error load documents', error, { host: this.host.kind });
       this.host.postMessage({ type: 'error', message: 'Failed to load documents' });
     }
   }
@@ -424,7 +431,7 @@ export class TasksController {
       this.host.postMessage({ type: 'activeTabChanged', tab: 'decisions' });
       this.host.postMessage({ type: 'decisionsUpdated', decisions });
     } catch (error) {
-      console.error('[Backlog.md] Error refreshing decisions:', error);
+      log.error('error load decisions', error, { host: this.host.kind });
       this.host.postMessage({ type: 'error', message: 'Failed to load decisions' });
     }
   }

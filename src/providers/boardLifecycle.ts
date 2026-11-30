@@ -3,6 +3,7 @@ import type { BacklogParser } from '../core/BacklogParser';
 import type { BacklogWriter } from '../core/BacklogWriter';
 import { isReadOnlyTask, type Task } from '../core/types';
 import { readOnlyText } from './boardWrites';
+import { log } from '../core/log';
 
 export type LifecycleType =
   | 'archiveTask'
@@ -76,10 +77,12 @@ export async function runLifecycle(host: LifecycleHost, type: LifecycleType, tas
     );
     if (answer !== step.confirm.button) return;
   }
+  log.info('write', { id: taskId, path: task?.filePath ?? null, action: type });
   try {
     await step.write(host.writer, taskId, host.parser);
     await host.refresh();
   } catch (error) {
+    log.error('error write', error, { id: taskId, action: type });
     vscode.window.showErrorMessage(`${step.failed}: ${error}`);
   }
 }

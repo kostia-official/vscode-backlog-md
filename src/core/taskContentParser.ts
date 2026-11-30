@@ -1,6 +1,7 @@
 import * as path from 'path';
 import * as yaml from 'js-yaml';
 import type { ChecklistItem, Task, TaskPriority, TaskStatus } from './types';
+import { log } from './log';
 
 /**
  * Raw frontmatter structure from YAML parsing
@@ -120,7 +121,7 @@ export function parseTaskContent(
         applyFrontmatter(frontmatter, task, statuses);
       }
     } catch (error) {
-      console.error(`[Backlog.md Parser] Error parsing YAML frontmatter in ${filePath}:`, error);
+      log.error('error task file frontmatter', error, { path: filePath });
     }
   }
 

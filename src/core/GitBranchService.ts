@@ -1,5 +1,6 @@
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { log } from './log';
 
 const execFileAsync = promisify(execFile);
 
@@ -83,7 +84,7 @@ export class GitBranchService {
           };
         });
     } catch (error) {
-      console.error('[GitBranchService] Error listing branches:', error);
+      log.error('error git branches', error, { root: this.workspaceRoot });
       return [];
     }
   }

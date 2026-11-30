@@ -2,6 +2,7 @@ import type * as vscode from 'vscode';
 import type { ExtensionMessage } from '../core/types';
 import { detectIntegration } from '../core/AgentIntegrationDetector';
 import { BacklogCli } from '../core/BacklogCli';
+import { log } from '../core/log';
 
 const HIDDEN: ExtensionMessage = {
   type: 'integrationBannerState',
@@ -25,7 +26,7 @@ export async function integrationBannerState(
     const cliResult = await BacklogCli.isAvailable();
     return { type: 'integrationBannerState', show: true, cliAvailable: cliResult.available };
   } catch (error) {
-    console.error('[Backlog.md] Error checking integration status:', error);
+    log.error('error integration status', error, { root: workspaceRoot });
     return HIDDEN;
   }
 }

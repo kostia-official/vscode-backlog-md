@@ -1,6 +1,7 @@
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import * as vscode from 'vscode';
+import { log } from './log';
 
 const execFileAsync = promisify(execFile);
 
@@ -153,7 +154,7 @@ export class BacklogCli {
     try {
       return await this.run(args, cwd);
     } catch (error) {
-      console.error('[BacklogCli] Command execution failed:', error);
+      log.error('error backlog cli', error, { args });
       return null;
     }
   }

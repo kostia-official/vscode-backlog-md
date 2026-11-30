@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { initializeBacklog, type InitBacklogOptions } from '../core/initBacklog';
 import type { BacklogWorkspaceManager } from '../core/BacklogWorkspaceManager';
+import { log } from '../core/log';
 
 /** The `backlog.init` command: pick a folder, run the setup wizard, create the backlog. */
 export function registerInitBacklogCommand(
@@ -196,7 +197,7 @@ export function registerInitBacklogCommand(
 
     try {
       const newBacklogPath = initializeBacklog(workspaceRoot, options);
-      console.log('[Backlog.md] Backlog initialized at:', newBacklogPath);
+      log.info('init backlog', { path: newBacklogPath });
 
       // Add the new root to the manager — this fires onDidChangeActiveRoot → switchActiveBacklog
       manager.addRoot({

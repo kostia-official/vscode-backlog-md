@@ -3,6 +3,8 @@ import { WebviewMessage, DataSourceMode } from '../core/types';
 import { BacklogParser } from '../core/BacklogParser';
 import { TasksController, TasksHost, TasksViewMode, TaskSelectionRef } from './TasksController';
 import { getTasksWebviewHtml } from './tasksWebviewHtml';
+import type { LoadReason } from './BoardFeed';
+import { log } from '../core/log';
 
 /**
  * Sidebar (activity-bar) host for the unified Tasks board.
@@ -13,6 +15,7 @@ import { getTasksWebviewHtml } from './tasksWebviewHtml';
  * (`TasksPanelProvider`); see {@link TasksHost}.
  */
 export class TasksViewProvider implements vscode.WebviewViewProvider {
+  readonly kind = 'sidebar';
   private _view?: vscode.WebviewView;
   private readonly controller: TasksController;
 
@@ -67,8 +70,8 @@ export class TasksViewProvider implements vscode.WebviewViewProvider {
     return this.controller.checkAndSendIntegrationState();
   }
 
-  refresh(): Promise<void> {
-    return this.controller.refresh();
+  refresh(reason?: LoadReason): Promise<void> {
+    return this.controller.refresh({ reason });
   }
 
   resolveWebviewView(
@@ -76,7 +79,7 @@ export class TasksViewProvider implements vscode.WebviewViewProvider {
     _resolveContext: vscode.WebviewViewResolveContext,
     _token: vscode.CancellationToken
   ): void | Thenable<void> {
-    console.log('[Backlog.md] resolveWebviewView called for backlog.kanban');
+    log.info('webview sidebar board resolved');
     this._view = webviewView;
 
     webviewView.webview.options = {
@@ -93,6 +96,6 @@ export class TasksViewProvider implements vscode.WebviewViewProvider {
     // Load saved view mode / collapse state, then trigger the initial data load
     this.controller.loadPersistedState();
     this.controller.resetFeed();
-    this.controller.refresh();
+    this.controller.refresh({ reason: 'webview' });
   }
 }

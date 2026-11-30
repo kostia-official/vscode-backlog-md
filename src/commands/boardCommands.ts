@@ -8,6 +8,7 @@ import type { TasksPanelProvider } from '../providers/TasksPanelProvider';
 import { TaskDetailProvider } from '../providers/TaskDetailProvider';
 import { BoardPrefs } from '../providers/boardPrefs';
 import type { ContentDetailProvider } from '../providers/ContentDetailProvider';
+import type { LoadReason } from '../providers/BoardFeed';
 
 export interface BoardCommandDeps {
   manager: BacklogWorkspaceManager;
@@ -16,7 +17,7 @@ export interface BoardCommandDeps {
   taskDetailProvider: TaskDetailProvider;
   contentDetailProvider: ContentDetailProvider;
   getParser(): BacklogParser | undefined;
-  refreshBoards(): void;
+  refreshBoards(reason: LoadReason): void;
 }
 
 /** The board's view-mode, open and navigation commands. */
@@ -59,7 +60,7 @@ export function registerBoardCommands(context: vscode.ExtensionContext, deps: Bo
 
   context.subscriptions.push(
     vscode.commands.registerCommand('backlog.refresh', () => {
-      refreshBoards();
+      refreshBoards('command');
     })
   );
 

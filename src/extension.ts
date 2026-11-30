@@ -8,9 +8,12 @@ import { BacklogParser } from './core/BacklogParser';
 import { BacklogWriter } from './core/BacklogWriter';
 import { TaskCreatePanel } from './providers/TaskCreatePanel';
 import { FileWatcher } from './core/FileWatcher';
-import { readTaskHome, taskHomeGlob } from './core/taskHome';
+import { readTaskHome } from './core/taskHome';
+import { watchTaskHome, type TaskHomeWatch } from './core/taskHomeWatch';
+import { activationLine, initLog, log } from './core/log';
+import type { LoadReason } from './providers/BoardFeed';
 import { BacklogCli } from './core/BacklogCli';
-import { wireWatcher, type WatcherTargets } from './core/wireWatcher';
+import { wireWatcher, type WatcherTargets, type WatcherWiring } from './core/wireWatcher';
 import type { DataSourceMode } from './core/types';
 import { createBacklogDocumentSelector } from './language/documentSelector';
 import { BacklogCompletionProvider } from './language/BacklogCompletionProvider';
@@ -22,7 +25,8 @@ import { BacklogWorkspaceManager, type BacklogRoot } from './core/BacklogWorkspa
 import { detectPackageManager } from './core/AgentIntegrationDetector';
 
 let fileWatcher: FileWatcher | undefined;
-let watcherWiring: vscode.Disposable | undefined;
+let watcherWiring: WatcherWiring | undefined;
+let taskHomeWatch: TaskHomeWatch | undefined;
 let crossBranchStatusBarItem: vscode.StatusBarItem | undefined;
 let workspaceStatusBarItem: vscode.StatusBarItem | undefined;
 
@@ -32,7 +36,8 @@ let workspaceStatusBarItem: vscode.StatusBarItem | undefined;
  * to all of them at once instead of poking each by name.
  */
 interface TasksBoardSurface {
-  refresh(): Promise<void>;
+  readonly kind: 'sidebar' | 'editor';
+  refresh(reason?: LoadReason): Promise<void>;
   setParser(parser: BacklogParser): void;
   setWorkspaceRoot(root: string): void;
   setDataSourceMode(mode: DataSourceMode, reason?: string): void;
@@ -41,12 +46,12 @@ interface TasksBoardSurface {
 }
 
 export function activate(context: vscode.ExtensionContext) {
-  console.log('[Backlog.md] Extension activating...');
-  console.log('[Backlog.md] Extension URI:', context.extensionUri.toString());
-  console.log(
-    '[Backlog.md] Workspace folders:',
-    vscode.workspace.workspaceFolders?.map((f) => f.uri.fsPath)
-  );
+  const channel = vscode.window.createOutputChannel('Backlog', { log: true });
+  context.subscriptions.push(channel, { dispose: () => initLog(undefined) });
+  initLog(channel);
+  log.info('activate start', {
+    folders: vscode.workspace.workspaceFolders?.map((f) => f.uri.fsPath) ?? [],
+  });
 
   // Initialize workspace manager
   const manager = new BacklogWorkspaceManager(context.workspaceState);
@@ -55,12 +60,6 @@ export function activate(context: vscode.ExtensionContext) {
   manager.startWatching();
 
   const backlogFolder = activeRoot?.backlogPath;
-
-  if (!backlogFolder) {
-    console.log('[Backlog.md] No backlog folder found in workspace');
-  } else {
-    console.log('[Backlog.md] Found backlog folder:', backlogFolder);
-  }
 
   // Initialize parser (may be undefined if no backlog folder)
   let parser = activeRoot
@@ -99,19 +98,15 @@ export function activate(context: vscode.ExtensionContext) {
       vscode.languages.registerDocumentLinkProvider(selector, linkProvider),
       vscode.languages.registerHoverProvider(selector, hoverProvider)
     );
-    console.log('[Backlog.md] Language providers registered for:', backlogDir);
   }
 
-  if (parser && activeRoot) {
-    console.log('[Backlog.md] Parser initialized');
-    void registerLanguageProviders(parser, activeRoot.backlogDir);
-  }
+  void logBoard(parser, activeRoot);
+  if (parser && activeRoot) void registerLanguageProviders(parser, activeRoot.backlogDir);
 
   // Initialize file watcher (only if backlog folder exists)
   if (backlogFolder) {
     fileWatcher = new FileWatcher(backlogFolder);
-    if (parser) watchTaskHome(fileWatcher, parser);
-    console.log('[Backlog.md] File watcher initialized');
+    if (parser) taskHomeWatch = watchTaskHomeOf(fileWatcher, parser);
     context.subscriptions.push(fileWatcher);
   }
 
@@ -120,7 +115,6 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider('backlog.kanban', tasksProvider)
   );
-  console.log('[Backlog.md] Tasks view provider registered');
 
   // Editor-tab host for the same Tasks board (opened on demand, synced via disk)
   const tasksPanelProvider = new TasksPanelProvider(context.extensionUri, parser, context);
@@ -129,7 +123,14 @@ export function activate(context: vscode.ExtensionContext) {
   // Both Tasks board surfaces (sidebar + editor tab) are driven together — fan
   // every cross-cutting update out to all of them so they stay in sync.
   const tasksHosts: TasksBoardSurface[] = [tasksProvider, tasksPanelProvider];
-  const refreshBoards = () => tasksHosts.forEach((host) => host.refresh());
+  // Each board load also retries a missing task_home watch; a failed load is logged.
+  const refreshBoards = (reason: LoadReason) => {
+    void taskHomeWatch?.check();
+    for (const host of tasksHosts)
+      host
+        .refresh(reason)
+        .catch((error) => log.error('error refresh', error, { host: host.kind, reason }));
+  };
   const workspaceRootPath = activeRoot?.projectRoot;
   if (workspaceRootPath) {
     tasksHosts.forEach((host) => host.setWorkspaceRoot(workspaceRootPath));
@@ -139,7 +140,7 @@ export function activate(context: vscode.ExtensionContext) {
     context.extensionUri,
     parser,
     context,
-    refreshBoards
+    () => refreshBoards('preview')
   );
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider('backlog.taskPreview', taskPreviewProvider, {
@@ -147,7 +148,6 @@ export function activate(context: vscode.ExtensionContext) {
     })
   );
   tasksProvider.setTaskSelectionHandler((taskRef) => taskPreviewProvider.selectTask(taskRef));
-  console.log('[Backlog.md] Task preview view provider registered');
 
   // Create Task Detail provider for opening task details in editor
   const taskDetailProvider = new TaskDetailProvider(context.extensionUri, parser);
@@ -159,7 +159,6 @@ export function activate(context: vscode.ExtensionContext) {
     refreshPreview: () => taskPreviewProvider.refresh(),
     fileChanged: (uri) => TaskDetailProvider.onFileChanged(uri, taskDetailProvider),
   };
-  console.log('[Backlog.md] Task detail provider created');
 
   // Track active edited task for board highlighting and routing
   TaskDetailProvider.onActiveTaskChanged((taskId) => {
@@ -168,13 +167,10 @@ export function activate(context: vscode.ExtensionContext) {
 
   // Create Content Detail provider for opening docs/decisions in editor
   const contentDetailProvider = new ContentDetailProvider(context.extensionUri, parser);
-  console.log('[Backlog.md] Content detail provider created');
 
   // --- switchActiveBacklog: consolidated reinit logic ---
   function switchActiveBacklog(root: BacklogRoot | undefined) {
     if (!root) return;
-
-    console.log('[Backlog.md] Switching active backlog to:', root.backlogPath);
 
     // Dispose old file watcher and its pending batch
     watcherWiring?.dispose();
@@ -185,7 +181,7 @@ export function activate(context: vscode.ExtensionContext) {
     // Create new parser and file watcher
     parser = new BacklogParser(root.backlogPath, root.configPath, root.projectRoot);
     fileWatcher = new FileWatcher(root.backlogPath);
-    watchTaskHome(fileWatcher, parser);
+    taskHomeWatch = watchTaskHomeOf(fileWatcher, parser);
     context.subscriptions.push(fileWatcher);
 
     watcherWiring = wireWatcher(fileWatcher, watcherTargets);
@@ -198,11 +194,11 @@ export function activate(context: vscode.ExtensionContext) {
     taskDetailProvider.setBacklogPath(root.backlogPath);
     contentDetailProvider.setParser(parser);
 
+    void logBoard(parser, root);
     // Re-register language providers (selector may differ per backlog dir)
     void registerLanguageProviders(parser, root.backlogDir);
 
-    // Refresh views
-    refreshBoards();
+    refreshBoards('switch');
 
     // Check cross-branch config for the new root
     checkCrossBranchConfig(parser, context, tasksHosts);
@@ -339,7 +335,7 @@ export function activate(context: vscode.ExtensionContext) {
         );
         parser.invalidateMilestoneCache();
         vscode.window.showInformationMessage(`Created milestone "${milestone.name}"`);
-        tasksProvider.refresh();
+        void tasksProvider.refresh('command');
       } catch (error) {
         vscode.window.showErrorMessage(`Failed to create milestone: ${error}`);
       }
@@ -352,7 +348,7 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('backlog.taskIdDisplay')) {
-        refreshBoards();
+        refreshBoards('config');
       }
     })
   );
@@ -362,8 +358,6 @@ export function activate(context: vscode.ExtensionContext) {
     checkCrossBranchConfig(parser, context, tasksHosts);
     tasksHosts.forEach((host) => host.checkAndSendIntegrationState());
   }
-
-  console.log('[Backlog.md] Extension activation complete!');
 }
 
 export function deactivate() {
@@ -379,18 +373,20 @@ export function deactivate() {
   }
 }
 
-/**
- * With `task_home`, task files are symlinks into directories outside the
- * backlog folder; watch those real files too. Skipped when the watcher was
- * replaced meanwhile. A change of `task_home` needs a window reload.
- */
-function watchTaskHome(watcher: FileWatcher, parser: BacklogParser): void {
-  void parser.getConfig().then((config) => {
-    const taskHome = readTaskHome(config);
-    if (taskHome && fileWatcher === watcher) {
-      watcher.addPattern(parser.getProjectRoot(), taskHomeGlob(taskHome));
-    }
-  });
+/** The `task_home` watch of this watcher; it adds nothing once the watcher was replaced. */
+function watchTaskHomeOf(watcher: FileWatcher, parser: BacklogParser): TaskHomeWatch {
+  return watchTaskHome(watcher, parser, () => fileWatcher === watcher);
+}
+
+/** The `activate` line: the board root, its config file and statuses, or that there is none. */
+async function logBoard(parser: BacklogParser | undefined, root: BacklogRoot | undefined) {
+  if (!parser || !root) return log.info(activationLine(undefined, []));
+  try {
+    const statuses = await parser.getStatuses();
+    log.info(activationLine({ root: root.backlogPath, configPath: root.configPath }, statuses));
+  } catch (error) {
+    log.error('error activate: statuses not read', error, { root: root.backlogPath });
+  }
 }
 
 /**
@@ -409,12 +405,11 @@ async function checkCrossBranchConfig(
 
     if (!crossBranchEnabled) {
       // Local-only mode is configured (or default) - hide status bar
-      console.log('[Backlog.md] Cross-branch features not enabled in config');
       return;
     }
 
     // Cross-branch features are enabled - native support is now available
-    console.log('[Backlog.md] Cross-branch features enabled, using native git support');
+    log.info('activate cross-branch mode');
 
     // Create status bar item
     crossBranchStatusBarItem = BacklogCli.createStatusBarItem();
@@ -426,6 +421,6 @@ async function checkCrossBranchConfig(
     // Notify the tasks boards about the data source mode
     tasksHosts.forEach((host) => host.setDataSourceMode('cross-branch'));
   } catch (error) {
-    console.error('[Backlog.md] Error checking cross-branch config:', error);
+    log.error('error cross-branch config', error);
   }
 }
