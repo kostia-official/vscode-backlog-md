@@ -478,6 +478,7 @@ describe('BoardFeed load line', () => {
       await new Promise((r) => setTimeout(r));
       await t.feed.load({ reason: 'timer' });
       expect(t.of('statusesUpdated')).toHaveLength(2);
+      expect(t.of('tasksUpdated')).toHaveLength(2);
     });
   });
 });

@@ -1,4 +1,3 @@
-import { vi } from 'vitest';
 import { initLog, type LogSink } from '../../../core/log';
 
 export type LogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error';
@@ -13,7 +12,6 @@ export function fakeLog() {
     info: record('info'),
     warn: record('warn'),
     error: record('error'),
-    show: vi.fn(),
   };
   initLog(channel);
   return {

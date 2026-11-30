@@ -12,7 +12,6 @@ export interface LogSink {
   info(message: string): void;
   warn(message: string): void;
   error(message: string): void;
-  show(preserveFocus?: boolean): void;
 }
 
 export type LogFields = Record<string, unknown>;
@@ -21,11 +20,6 @@ let sink: LogSink | undefined;
 
 export function initLog(channel: LogSink | undefined): void {
   sink = channel;
-}
-
-/** The channel, for `show()`; undefined before `initLog`. */
-export function logChannel(): LogSink | undefined {
-  return sink;
 }
 
 function line(message: string, fields?: LogFields): string {

@@ -5,12 +5,12 @@ import type { ExtensionMessage } from '../../core/types';
 import { initLog } from '../../core/log';
 import { fakeLog } from './helpers/fakeLog';
 
-function controller(ready = true, parser?: BacklogParser) {
+function controller(parser?: BacklogParser) {
   const posted: ExtensionMessage[] = [];
   const host: TasksHost = {
     kind: 'editor',
     postMessage: (m) => void posted.push(m),
-    isReady: () => ready,
+    isReady: () => true,
   };
   return { posted, controller: new TasksController(host, parser) };
 }
@@ -41,7 +41,7 @@ describe('TasksController diagnostics', () => {
   it('A re-read in dashboard mode', async () => {
     const read = vi.fn(async () => []);
     const parser = new Proxy({}, { get: () => read }) as unknown as BacklogParser;
-    const t = controller(true, parser);
+    const t = controller(parser);
     t.controller.setViewMode('dashboard');
     await vi.waitFor(() => expect(t.posted.some((m) => m.type === 'statsUpdated')).toBe(true));
     read.mockClear();
