@@ -22,6 +22,9 @@ export function loadBoardTasks(
   return parser.getTasks();
 }
 
+/** The reasons of a re-read with no file event. */
+const REREAD_REASONS: readonly LoadReason[] = ['focus', 'visible', 'timer'];
+
 /** Why a load was asked for; a run names every reason merged into it. */
 export type LoadReason =
   | 'watcher'
@@ -44,7 +47,8 @@ export interface BoardFeedDeps {
   ready(): boolean;
   mode(): TasksViewMode;
   crossBranch(): boolean;
-  post(message: ExtensionMessage): void;
+  /** VS Code's `postMessage`: resolves false when the webview did not get the message. */
+  post(message: ExtensionMessage): Thenable<boolean> | void;
   /** Posts the controller's side messages through `side`, before the tasks are read. */
   before(side: (message: ExtensionMessage) => void): Promise<void>;
   after(): void;
@@ -161,6 +165,12 @@ export class BoardFeed {
       this.profile = mode;
       const changed = this.postCards(cards, full, start);
       this.logLoad({ mode, reasons, full, changed, start }, cards, statuses);
+      if (!full && changed > 0 && reasons.every((r) => REREAD_REASONS.includes(r)))
+        log.warn('reread found changed cards a file event did not report', {
+          host: this.deps.host(),
+          triggers: reasons,
+          changed,
+        });
       this.deps.after();
       side({ type: 'draftCountUpdated', count: mode === 'drafts' ? tasks.length : draftCount });
       return;
@@ -181,7 +191,7 @@ export class BoardFeed {
     const message: ExtensionMessage = full
       ? { type: 'tasksUpdated', tasks: cards }
       : { type: 'tasksPatched', upserts, removedKeys };
-    if (!empty) this.deps.post(perf ? { ...message, perf } : message);
+    if (!empty) this.post(perf ? { ...message, perf } : message);
     if (perf) {
       // A load whose diff is empty posts nothing and logs 0 bytes
       const bytes = empty ? 0 : Buffer.byteLength(JSON.stringify(message));
@@ -189,6 +199,21 @@ export class BoardFeed {
       perfLog('load', { kind, ms: performance.now() - start, bytes, cards: cards.length, changed });
     }
     return changed;
+  }
+
+  /** A message of the feed; one the webview did not get makes the next load send everything. */
+  private post(message: ExtensionMessage): void {
+    const lost = (error?: unknown) => {
+      log.warn('load message not delivered, the next load sends everything', {
+        host: this.deps.host(),
+        type: message.type,
+        ...(error === undefined ? {} : { error: String(error) }),
+      });
+      this.reset();
+    };
+    this.deps.post(message)?.then((delivered) => {
+      if (delivered === false) lost();
+    }, lost);
   }
 
   /** The `load` line: why the load ran and what it found, also when it posted nothing. */
@@ -218,6 +243,6 @@ export class BoardFeed {
     const json = JSON.stringify(message);
     if (!full && this.lastSide.get(message.type) === json) return;
     this.lastSide.set(message.type, json);
-    this.deps.post(message);
+    this.post(message);
   }
 }

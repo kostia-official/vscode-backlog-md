@@ -5,6 +5,7 @@ import { TasksController, TasksHost, TasksViewMode, TaskSelectionRef } from './T
 import { getTasksWebviewHtml } from './tasksWebviewHtml';
 import type { LoadReason } from './BoardFeed';
 import type { HostDump } from '../core/boardDump';
+import type { RereadReason } from '../core/rereadTriggers';
 import { log } from '../core/log';
 
 /**
@@ -27,10 +28,9 @@ export class TasksViewProvider implements vscode.WebviewViewProvider {
   ) {
     const host: TasksHost = {
       kind: 'sidebar',
-      postMessage: (message) => {
-        this._view?.webview.postMessage(message);
-      },
-      isReady: () => !!this._view,
+      postMessage: (message) => this._view?.webview.postMessage(message),
+      // A hidden or disposed sidebar gets nothing; it re-reads when shown again.
+      isReady: () => !!this._view?.visible,
     };
     this.controller = new TasksController(host, parser, context);
   }
@@ -76,6 +76,10 @@ export class TasksViewProvider implements vscode.WebviewViewProvider {
     return this._view ? this.controller.dump() : Promise.resolve(undefined);
   }
 
+  reread(reason: RereadReason): Promise<void> {
+    return this.controller.reread(reason);
+  }
+
   refresh(reason?: LoadReason): Promise<void> {
     return this.controller.refresh({ reason });
   }
@@ -97,6 +101,12 @@ export class TasksViewProvider implements vscode.WebviewViewProvider {
 
     webviewView.webview.onDidReceiveMessage(async (message: WebviewMessage) => {
       await this.controller.handleMessage(message);
+    });
+    webviewView.onDidDispose(() => {
+      if (this._view === webviewView) this._view = undefined;
+    });
+    webviewView.onDidChangeVisibility(() => {
+      if (webviewView.visible) void this.controller.reread('visible');
     });
 
     // Load saved view mode / collapse state, then trigger the initial data load

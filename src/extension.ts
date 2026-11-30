@@ -23,6 +23,7 @@ import { registerBoardCommands } from './commands/boardCommands';
 import { registerInitBacklogCommand } from './commands/initBacklogCommand';
 import { registerDumpBoardStateCommand } from './commands/dumpBoardState';
 import type { HostDump } from './core/boardDump';
+import { startRereadTriggers, type RereadReason } from './core/rereadTriggers';
 import { BacklogWorkspaceManager, type BacklogRoot } from './core/BacklogWorkspaceManager';
 import { detectPackageManager } from './core/AgentIntegrationDetector';
 
@@ -39,6 +40,7 @@ let workspaceStatusBarItem: vscode.StatusBarItem | undefined;
 interface TasksBoardSurface {
   readonly kind: 'sidebar' | 'editor';
   refresh(reason?: LoadReason): Promise<void>;
+  reread(reason: RereadReason): Promise<void>;
   /** For the dump command; none while the host has no board open. */
   dump(): Promise<HostDump | undefined>;
   setParser(parser: BacklogParser): void;
@@ -133,6 +135,18 @@ export function activate(context: vscode.ExtensionContext) {
         .refresh(reason)
         .catch((error) => log.error('error refresh', error, { host: host.kind, reason }));
   };
+  context.subscriptions.push(
+    startRereadTriggers({
+      onWindowState: (listener) => vscode.window.onDidChangeWindowState(listener),
+      intervalMs: 60_000,
+      reread: (reason) => {
+        for (const host of tasksHosts)
+          host
+            .reread(reason)
+            .catch((error) => log.error('error reread', error, { host: host.kind, reason }));
+      },
+    })
+  );
   const workspaceRootPath = activeRoot?.projectRoot;
   if (workspaceRootPath) {
     tasksHosts.forEach((host) => host.setWorkspaceRoot(workspaceRootPath));

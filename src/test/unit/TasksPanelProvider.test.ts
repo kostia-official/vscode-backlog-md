@@ -18,6 +18,7 @@ describe('TasksPanelProvider', () => {
   let mockPanel: Partial<vscode.WebviewPanel>;
   let messageHandler: (message: unknown) => Promise<void>;
   let disposeCallback: () => void;
+  let viewStateCallback: () => void;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -43,6 +44,12 @@ describe('TasksPanelProvider', () => {
         disposeCallback = callback;
         return { dispose: vi.fn() };
       }),
+      onDidChangeViewState: vi.fn(
+        (callback: (e: vscode.WebviewPanelOnDidChangeViewStateEvent) => void) => {
+          viewStateCallback = () => callback({ webviewPanel: mockPanel as vscode.WebviewPanel });
+          return { dispose: vi.fn() };
+        }
+      ),
     };
 
     (vscode.window.createWebviewPanel as Mock).mockReturnValue(mockPanel);
@@ -149,5 +156,17 @@ describe('TasksPanelProvider', () => {
 
     expect(mockPanel.reveal).toHaveBeenCalled();
     expect(mockWebview.postMessage).toHaveBeenCalledWith({ type: 'setLabelFilter', label: 'bug' });
+  });
+
+  it('a panel shown again re-reads the board', async () => {
+    const provider = new TasksPanelProvider(extensionUri, mockParser, mockContext);
+    provider.reveal();
+    await vi.waitFor(() => expect(mockParser.getTasks).toHaveBeenCalledTimes(1));
+    (mockPanel as { visible: boolean }).visible = false;
+    viewStateCallback();
+    expect(mockParser.getTasks).toHaveBeenCalledTimes(1);
+    (mockPanel as { visible: boolean }).visible = true;
+    viewStateCallback();
+    await vi.waitFor(() => expect(mockParser.getTasks).toHaveBeenCalledTimes(2));
   });
 });

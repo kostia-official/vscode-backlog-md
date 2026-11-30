@@ -10,12 +10,9 @@ export class BoardPrefs {
 
   constructor(private readonly context?: vscode.ExtensionContext) {}
 
-  /** The saved view mode; the legacy `showingDrafts` flag means drafts. */
+  /** The view mode saved for this workspace, so one window's mode does not change another's. */
   static savedViewMode(context: vscode.ExtensionContext): TasksViewMode {
-    const legacyDrafts = context.globalState.get<boolean>('backlog.showingDrafts', false);
-    return legacyDrafts
-      ? 'drafts'
-      : context.globalState.get<TasksViewMode>('backlog.viewMode', 'kanban');
+    return context.workspaceState.get<TasksViewMode>('backlog.viewMode', 'kanban');
   }
 
   /** Restores the saved state; returns the saved view mode, or undefined with no context. */
@@ -31,8 +28,7 @@ export class BoardPrefs {
 
   saveViewMode(mode: TasksViewMode): void {
     if (!this.context) return;
-    this.context.globalState.update('backlog.viewMode', mode);
-    this.context.globalState.update('backlog.showingDrafts', mode === 'drafts');
+    this.context.workspaceState.update('backlog.viewMode', mode);
   }
 
   async toggleColumn(status: string): Promise<ExtensionMessage> {

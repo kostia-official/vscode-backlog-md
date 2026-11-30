@@ -1,17 +1,18 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import type { BacklogParser } from '../../core/BacklogParser';
 import { TasksController, type TasksHost } from '../../providers/TasksController';
 import type { ExtensionMessage } from '../../core/types';
 import { initLog } from '../../core/log';
 import { fakeLog } from './helpers/fakeLog';
 
-function controller(ready = true) {
+function controller(ready = true, parser?: BacklogParser) {
   const posted: ExtensionMessage[] = [];
   const host: TasksHost = {
     kind: 'editor',
     postMessage: (m) => void posted.push(m),
     isReady: () => ready,
   };
-  return { posted, controller: new TasksController(host, undefined) };
+  return { posted, controller: new TasksController(host, parser) };
 }
 
 describe('TasksController diagnostics', () => {
@@ -73,5 +74,18 @@ describe('TasksController diagnostics', () => {
     await t.controller.handleMessage({ type: 'boardDump', ...reply });
     expect((await first).webview).toEqual(reply);
     expect((await second).webview).toEqual(reply);
+  });
+
+  it('A re-read in dashboard mode', async () => {
+    const read = vi.fn(async () => []);
+    const parser = new Proxy({}, { get: () => read }) as unknown as BacklogParser;
+    const t = controller(true, parser);
+    t.controller.setViewMode('dashboard');
+    await vi.waitFor(() => expect(t.posted.some((m) => m.type === 'statsUpdated')).toBe(true));
+    read.mockClear();
+    t.posted.length = 0;
+    await t.controller.reread('timer');
+    expect(read).not.toHaveBeenCalled();
+    expect(t.posted).toEqual([]);
   });
 });

@@ -5,6 +5,7 @@ import { TasksController, TasksHost } from './TasksController';
 import { getTasksWebviewHtml } from './tasksWebviewHtml';
 import type { LoadReason } from './BoardFeed';
 import type { HostDump } from '../core/boardDump';
+import type { RereadReason } from '../core/rereadTriggers';
 
 /**
  * Editor-tab host for the unified Tasks board.
@@ -73,6 +74,10 @@ export class TasksPanelProvider {
     return this.controller?.dump() ?? Promise.resolve(undefined);
   }
 
+  reread(reason: RereadReason): Promise<void> {
+    return this.controller?.reread(reason) ?? Promise.resolve();
+  }
+
   refresh(reason?: LoadReason): Promise<void> {
     return this.controller?.refresh({ reason }) ?? Promise.resolve();
   }
@@ -121,9 +126,7 @@ export class TasksPanelProvider {
 
     const host: TasksHost = {
       kind: 'editor',
-      postMessage: (message) => {
-        this.panel?.webview.postMessage(message);
-      },
+      postMessage: (message) => this.panel?.webview.postMessage(message),
       isReady: () => this.panel !== undefined,
     };
     const controller = new TasksController(host, this.parser, this.context);
@@ -141,6 +144,10 @@ export class TasksPanelProvider {
 
     panel.webview.onDidReceiveMessage(async (message: WebviewMessage) => {
       await controller.handleMessage(message);
+    });
+
+    panel.onDidChangeViewState(() => {
+      if (panel.visible) void controller.reread('visible');
     });
 
     panel.onDidDispose(() => {

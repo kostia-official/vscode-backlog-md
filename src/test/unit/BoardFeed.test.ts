@@ -24,7 +24,12 @@ const task = (n: number, extra: Partial<Task> = {}): Task => ({
   ...extra,
 });
 
-function setup(initial: Task[], mode: TasksViewMode = 'kanban') {
+/** `delivered` answers VS Code's postMessage result per message; none means no result. */
+function setup(
+  initial: Task[],
+  mode: TasksViewMode = 'kanban',
+  delivered?: (m: ExtensionMessage) => boolean
+) {
   let tasks = initial;
   let gate: Promise<void> | null = null;
   const posted: ExtensionMessage[] = [];
@@ -50,7 +55,10 @@ function setup(initial: Task[], mode: TasksViewMode = 'kanban') {
     ready: () => state.ready,
     mode: () => state.mode,
     crossBranch: () => false,
-    post: (m) => posted.push(m),
+    post: (m) => {
+      posted.push(m);
+      return delivered && Promise.resolve(delivered(m));
+    },
     before: async () => {},
     after: () => {},
   });
@@ -371,5 +379,85 @@ describe('BoardFeed load line', () => {
     await t.feed.load({ reason: 'webview' });
     expect(t.feed.snapshot()).toEqual({ Backlog: ['T-1', 'T-2'], Done: ['T-3'] });
     expect(t.feed.lastLoadAt).toBeTypeOf('number');
+  });
+
+  describe('re-read and lost messages', () => {
+    const rereadWarnings = (log: ReturnType<typeof fakeLog>) => log.find('reread', 'warn');
+    const moved = () => [task(1, { status: 'In Progress' }), task(2), task(3)];
+
+    it('A change the watcher missed', async () => {
+      const log = fakeLog();
+      const t = setup([task(1), task(2), task(3)]);
+      await t.feed.load({ reason: 'webview' });
+      t.setTasks(moved());
+      await t.feed.load({ reason: 'focus' });
+      expect(
+        t
+          .of('tasksPatched')
+          .at(-1)!
+          .upserts.map((c) => c.id)
+      ).toEqual(['T-1']);
+      const [warning] = rereadWarnings(log);
+      expect(log.fields(warning.line)).toEqual({
+        host: 'sidebar',
+        triggers: ['focus'],
+        changed: 1,
+      });
+    });
+
+    it('A re-read with no change', async () => {
+      const log = fakeLog();
+      const t = setup([task(1), task(2)]);
+      await t.feed.load({ reason: 'webview' });
+      const before = t.posted.length;
+      await t.feed.load({ reason: 'timer' });
+      expect(t.posted.length).toBe(before);
+      expect(rereadWarnings(log)).toEqual([]);
+    });
+
+    it('A re-read merged with a watcher load', async () => {
+      const log = fakeLog();
+      const t = setup([task(1), task(2), task(3)]);
+      await t.feed.load({ reason: 'webview' });
+      const release = t.hold();
+      const first = t.feed.load({ reason: 'command' });
+      await vi.waitFor(() => expect(t.parser.getTasks).toHaveBeenCalledTimes(2));
+      t.setTasks(moved());
+      const watcher = t.feed.load({ reason: 'watcher' });
+      const focus = t.feed.load({ reason: 'focus' });
+      release();
+      await Promise.all([first, watcher, focus]);
+      expect(
+        t
+          .of('tasksPatched')
+          .at(-1)!
+          .upserts.map((c) => c.id)
+      ).toEqual(['T-1']);
+      expect(rereadWarnings(log)).toEqual([]);
+    });
+
+    it('A patch the webview did not get', async () => {
+      const log = fakeLog();
+      const t = setup([task(1), task(2), task(3)], 'kanban', (m) => m.type !== 'tasksPatched');
+      await t.feed.load({ reason: 'webview' });
+      t.setTasks(moved());
+      await t.feed.load({ reason: 'watcher' });
+      await vi.waitFor(() =>
+        expect(log.find('load message not delivered', 'warn')).toHaveLength(1)
+      );
+      expect(log.fields(log.find('load message not delivered')[0].line).type).toBe('tasksPatched');
+      await t.feed.load({ reason: 'watcher' });
+      expect(t.of('tasksUpdated')).toHaveLength(2);
+    });
+
+    it('Statuses the webview did not get', async () => {
+      let lose = true;
+      const t = setup([task(1)], 'kanban', (m) => !(m.type === 'statusesUpdated' && lose));
+      await t.feed.load({ reason: 'webview' });
+      lose = false;
+      await vi.waitFor(() => expect(t.feed.snapshot()).toEqual({}));
+      await t.feed.load({ reason: 'timer' });
+      expect(t.of('statusesUpdated')).toHaveLength(2);
+    });
   });
 });

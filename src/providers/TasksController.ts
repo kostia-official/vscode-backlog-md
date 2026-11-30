@@ -5,7 +5,8 @@ import { BacklogWriter } from '../core/BacklogWriter';
 import { perfLog } from '../core/perfLog';
 import { log } from '../core/log';
 import type { HostDump } from '../core/boardDump';
-import { BoardFeed, type BoardMode, type LoadReason } from './BoardFeed';
+import { BOARD_MODES, BoardFeed, type BoardMode, type LoadReason } from './BoardFeed';
+import type { RereadReason } from '../core/rereadTriggers';
 import { reorderTasks, updateTask, updateTaskStatus, type BoardWriteHost } from './boardWrites';
 import { runLifecycle } from './boardLifecycle';
 import { BoardPrefs, tasksViewSettings } from './boardPrefs';
@@ -43,7 +44,7 @@ export interface TasksHost {
   /** Discriminator so the controller can vary select/open policy per host. */
   readonly kind: 'sidebar' | 'editor';
   /** Post a message to the webview. Safe to call when the host is not ready (no-op). */
-  postMessage(message: ExtensionMessage): void;
+  postMessage(message: ExtensionMessage): Thenable<boolean> | void;
   /** Whether the webview currently exists and can receive messages / be refreshed. */
   isReady(): boolean;
 }
@@ -167,6 +168,13 @@ export class TasksController {
       return;
     }
     await this.feed.load(opts);
+  }
+
+  /** A re-read with no file event: board modes only, so dashboard, docs and decisions read nothing. */
+  reread(reason: RereadReason): Promise<void> {
+    if (!this.host.isReady() || !this.parser || !BOARD_MODES.includes(this.viewMode))
+      return Promise.resolve();
+    return this.feed.load({ reason });
   }
 
   /** Config, settings and view state, sent before each board load (only changes on a patch load). */
