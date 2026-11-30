@@ -1,9 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as vscode from 'vscode';
 import { createMockExtensionContext } from '../mocks/vscode';
 import { TasksViewProvider } from '../../providers/TasksViewProvider';
 import type { BacklogParser } from '../../core/BacklogParser';
 import type { ExtensionMessage, Task } from '../../core/types';
+import { initLog } from '../../core/log';
+import { fakeLog } from './helpers/fakeLog';
 
 const task = (id: string, status: string): Task => ({
   id,
@@ -52,6 +54,8 @@ describe('TasksViewProvider lifecycle', () => {
   let tasks: Task[];
   let provider: TasksViewProvider;
 
+  afterEach(() => initLog(undefined));
+
   beforeEach(() => {
     tasks = [task('T-1', 'To Do'), task('T-2', 'To Do')];
     const parser = {
@@ -93,6 +97,7 @@ describe('TasksViewProvider lifecycle', () => {
   });
 
   it('Sidebar hidden', async () => {
+    const log = fakeLog();
     const side = view();
     resolve(side.v);
     await vi.waitFor(() => expect(side.of('tasksUpdated')).toHaveLength(1));
@@ -103,10 +108,13 @@ describe('TasksViewProvider lifecycle', () => {
     await provider.refresh('watcher');
     expect(side.posted.length).toBe(before);
 
+    // VS Code rebuilds a hidden sidebar's webview: shown again, it gets the whole board.
     side.v.visible = true;
     side.fire.visibility();
-    await vi.waitFor(() => expect(side.of('tasksPatched')).toHaveLength(1));
-    const [patch] = side.of('tasksPatched');
-    expect(patch.upserts.map((t) => t.id)).toEqual(['T-1']);
+    await vi.waitFor(() => expect(side.of('tasksUpdated')).toHaveLength(2));
+    const full = side.of('tasksUpdated')[1];
+    expect(full.tasks.map((t) => t.status)).toEqual(['Done', 'To Do']);
+    expect(side.of('tasksPatched')).toEqual([]);
+    expect(log.find('reread', 'warn')).toEqual([]);
   });
 });

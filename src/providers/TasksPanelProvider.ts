@@ -146,8 +146,11 @@ export class TasksPanelProvider {
       await controller.handleMessage(message);
     });
 
+    // Also fires on active and column changes: re-read only when the panel turns visible.
+    let visible = panel.visible;
     panel.onDidChangeViewState(() => {
-      if (panel.visible) void controller.reread('visible');
+      if (panel.visible && !visible) void controller.reread('visible');
+      visible = panel.visible;
     });
 
     panel.onDidDispose(() => {

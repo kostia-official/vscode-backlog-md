@@ -450,6 +450,32 @@ describe('BoardFeed load line', () => {
       expect(t.of('tasksUpdated')).toHaveLength(2);
     });
 
+    it('A post result for a webview replaced since is ignored', async () => {
+      const log = fakeLog();
+      let answer!: (delivered: boolean) => void;
+      const t = setup([task(1)]);
+      const feed = new BoardFeed({
+        host: () => 'sidebar',
+        parser: () => t.parser,
+        ready: () => true,
+        mode: () => 'kanban',
+        crossBranch: () => false,
+        post: (m) =>
+          m.type === 'tasksUpdated' && !answer
+            ? new Promise<boolean>((r) => (answer = r))
+            : Promise.resolve(true),
+        before: async () => {},
+        after: () => {},
+      });
+      await feed.load({ reason: 'webview' });
+      feed.reset();
+      await feed.load({ reason: 'webview' });
+      answer(false);
+      await new Promise((r) => setTimeout(r));
+      expect(log.find('load message not delivered')).toEqual([]);
+      expect(feed.snapshot()).toEqual({ Backlog: ['T-1'] });
+    });
+
     it('Statuses the webview did not get', async () => {
       let lose = true;
       const t = setup([task(1)], 'kanban', (m) => !(m.type === 'statusesUpdated' && lose));

@@ -10,6 +10,7 @@ function start() {
       listener = l;
       return { dispose: unsubscribe };
     },
+    focused: true,
     intervalMs: 60_000,
     reread,
   });
@@ -25,6 +26,14 @@ describe('startRereadTriggers', () => {
     expect(t.reread).not.toHaveBeenCalled();
     t.window(true);
     expect(t.reread).toHaveBeenCalledWith('focus');
+    t.triggers.dispose();
+  });
+
+  it('a state change that keeps focus does not re-read', () => {
+    const t = start();
+    t.window(true);
+    t.window(true);
+    expect(t.reread).not.toHaveBeenCalled();
     t.triggers.dispose();
   });
 

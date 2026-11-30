@@ -69,6 +69,7 @@ export class BoardFeed {
   private forceFull = false;
   private waiters: Array<() => void> = [];
   private reasons = new Set<LoadReason>();
+  private generation = 0;
   /** When the last load finished, for the dump. */
   lastLoadAt: number | undefined;
 
@@ -101,6 +102,7 @@ export class BoardFeed {
 
   /** A new webview: the next load posts the whole board and every side message. */
   reset(): void {
+    this.generation++;
     this.lastPosted = new Map();
     this.lastSide = new Map();
     this.profile = undefined;
@@ -203,7 +205,10 @@ export class BoardFeed {
 
   /** A message of the feed; one the webview did not get makes the next load send everything. */
   private post(message: ExtensionMessage): void {
+    // A result for a webview the feed was reset from since (hidden, replaced) is not this one's
+    const generation = this.generation;
     const lost = (error?: unknown) => {
+      if (generation !== this.generation) return;
       log.warn('load message not delivered, the next load sends everything', {
         host: this.deps.host(),
         type: message.type,

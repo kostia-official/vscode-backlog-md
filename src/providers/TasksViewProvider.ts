@@ -105,8 +105,10 @@ export class TasksViewProvider implements vscode.WebviewViewProvider {
     webviewView.onDidDispose(() => {
       if (this._view === webviewView) this._view = undefined;
     });
+    // A hidden sidebar's webview is destroyed (no retained context): shown again, it gets it all.
     webviewView.onDidChangeVisibility(() => {
       if (webviewView.visible) void this.controller.reread('visible');
+      else this.controller.resetFeed();
     });
 
     // Load saved view mode / collapse state, then trigger the initial data load

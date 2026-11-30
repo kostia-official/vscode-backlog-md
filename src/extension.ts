@@ -138,6 +138,7 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     startRereadTriggers({
       onWindowState: (listener) => vscode.window.onDidChangeWindowState(listener),
+      focused: vscode.window.state.focused,
       intervalMs: 60_000,
       reread: (reason) => {
         for (const host of tasksHosts)
