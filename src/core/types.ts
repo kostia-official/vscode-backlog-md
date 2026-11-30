@@ -214,6 +214,16 @@ export interface BacklogConfig {
 export type WebviewMessage =
   | { type: 'refresh' }
   | { type: 'perfRender'; ms: number; cards: number }
+  /** An error the webview caught: uncaught, an unhandled rejection, or a message handler. */
+  | {
+      type: 'webviewError';
+      message: string;
+      stack?: string;
+      source: 'error' | 'unhandledrejection' | 'message-handler';
+      messageType?: string;
+    }
+  /** The answer to `requestBoardDump`: the board's columns and the card ids in each status. */
+  | { type: 'boardDump'; columns: string[]; cards: Record<string, string[]> }
   | {
       type: 'selectTask';
       taskId: string;
@@ -300,7 +310,9 @@ export type ExtensionMessage =
   | { type: 'taskUpdateSuccess'; taskId: string; status?: string; ordinal?: number }
   | { type: 'taskUpdateError'; taskId: string; originalStatus?: TaskStatus; message: string }
   | { type: 'noBacklogFolder' }
-  | { type: 'error'; message: string }
+  /** `detail` is the error text, shown to the user. */
+  | { type: 'error'; message: string; detail?: string }
+  | { type: 'requestBoardDump' }
   | { type: 'dataSourceChanged'; mode: DataSourceMode; reason?: string }
   | { type: 'columnCollapseChanged'; collapsedColumns: string[] }
   | { type: 'milestoneGroupingChanged'; enabled: boolean }

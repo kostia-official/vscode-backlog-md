@@ -21,6 +21,8 @@ import { BacklogDocumentLinkProvider } from './language/BacklogDocumentLinkProvi
 import { BacklogHoverProvider } from './language/BacklogHoverProvider';
 import { registerBoardCommands } from './commands/boardCommands';
 import { registerInitBacklogCommand } from './commands/initBacklogCommand';
+import { registerDumpBoardStateCommand } from './commands/dumpBoardState';
+import type { HostDump } from './core/boardDump';
 import { BacklogWorkspaceManager, type BacklogRoot } from './core/BacklogWorkspaceManager';
 import { detectPackageManager } from './core/AgentIntegrationDetector';
 
@@ -37,6 +39,8 @@ let workspaceStatusBarItem: vscode.StatusBarItem | undefined;
 interface TasksBoardSurface {
   readonly kind: 'sidebar' | 'editor';
   refresh(reason?: LoadReason): Promise<void>;
+  /** For the dump command; none while the host has no board open. */
+  dump(): Promise<HostDump | undefined>;
   setParser(parser: BacklogParser): void;
   setWorkspaceRoot(root: string): void;
   setDataSourceMode(mode: DataSourceMode, reason?: string): void;
@@ -249,6 +253,13 @@ export function activate(context: vscode.ExtensionContext) {
     refreshBoards,
   });
   context.subscriptions.push(registerInitBacklogCommand(manager, tasksProvider));
+  registerDumpBoardStateCommand(context, {
+    root: () => manager.getActiveRoot(),
+    parser: () => parser,
+    hosts: tasksHosts,
+    patterns: () => fileWatcher?.patterns() ?? [],
+    lastWatch: () => watcherWiring?.lastBatchAt(),
+  });
 
   // Register agent integration setup command
   context.subscriptions.push(

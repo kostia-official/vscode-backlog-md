@@ -348,4 +348,28 @@ describe('BoardFeed load line', () => {
     expect(errors.map((e) => e.message)).toEqual(['config gone', 'webview disposed']);
     expect(errors.every((e) => typeof e.stack === 'string')).toBe(true);
   });
+
+  it('A load that throws posts its text as detail', async () => {
+    const log = fakeLog();
+    const t = setup([task(1)]);
+    vi.mocked(t.parser.getStatuses).mockRejectedValueOnce(new Error('config.yml: bad indentation'));
+    await t.feed.load({ reason: 'watcher' });
+    expect(t.of('error')).toEqual([
+      { type: 'error', message: 'Failed to load tasks', detail: 'config.yml: bad indentation' },
+    ]);
+    const [line] = log.find('error load tasks', 'error');
+    expect(log.fields(line.line)).toMatchObject({
+      host: 'sidebar',
+      reasons: ['watcher'],
+      message: 'config.yml: bad indentation',
+    });
+  });
+
+  it('snapshot gives the posted card ids by status', async () => {
+    const t = setup([task(1), task(2), task(3)]);
+    expect(t.feed.snapshot()).toEqual({});
+    await t.feed.load({ reason: 'webview' });
+    expect(t.feed.snapshot()).toEqual({ Backlog: ['T-1', 'T-2'], Done: ['T-3'] });
+    expect(t.feed.lastLoadAt).toBeTypeOf('number');
+  });
 });

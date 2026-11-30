@@ -13,7 +13,7 @@
   import Toast from '../shared/Toast.svelte';
   import KeyboardShortcutsPopup from '../shared/KeyboardShortcutsPopup.svelte';
   import { onMount } from 'svelte';
-  import { initialBoard, setDoneStatus, applyFull, applyPatch, setPending, clearPending, confirmPending, showMoreDone, visibleTasks } from '../../lib/boardState';
+  import { initialBoard, setDoneStatus, applyFull, applyPatch, setPending, clearPending, confirmPending, showMoreDone, visibleTasks, boardColumns } from '../../lib/boardState';
 
   interface StatusColumn {
     status: string;
@@ -188,7 +188,12 @@
         break;
 
       case 'error':
-        console.error('[Tasks]', message.message);
+        console.error('[Tasks]', message.message, message.detail ?? '');
+        showToast((message.detail ?? message.message) as string);
+        break;
+
+      case 'requestBoardDump':
+        vscode.postMessage({ type: 'boardDump', columns: statuses, cards: boardColumns(board) });
         break;
     }
   });

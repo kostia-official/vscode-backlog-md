@@ -4,11 +4,13 @@ import { BacklogParser } from '../core/BacklogParser';
 import { BacklogWriter } from '../core/BacklogWriter';
 import { perfLog } from '../core/perfLog';
 import { log } from '../core/log';
+import type { HostDump } from '../core/boardDump';
 import { BoardFeed, type BoardMode, type LoadReason } from './BoardFeed';
 import { reorderTasks, updateTask, updateTaskStatus, type BoardWriteHost } from './boardWrites';
 import { runLifecycle } from './boardLifecycle';
 import { BoardPrefs, tasksViewSettings } from './boardPrefs';
 import { DashboardFeed } from './dashboardStats';
+import { postLoadError } from './loadError';
 import { dismissIntegrationBanner, integrationBannerState } from './integrationBanner';
 import { openTaskFromBoard, selectTaskFromBoard } from './boardNavigation';
 
@@ -66,6 +68,8 @@ export class TasksController {
   private readonly writer = new BacklogWriter();
   private workspaceRoot: string | undefined;
   private onSelectTask?: (taskRef: TaskSelectionRef) => void | Promise<void>;
+  private readonly post = (message: ExtensionMessage) => this.host.postMessage(message);
+  private dumpReply?: (webview: HostDump['webview']) => void;
   private readonly feed = new BoardFeed({
     host: () => this.host.kind,
     parser: () => this.parser,
@@ -159,8 +163,7 @@ export class TasksController {
       if (this.viewMode === 'docs') return await this.refreshDocuments();
       if (this.viewMode === 'decisions') return await this.refreshDecisions();
     } catch (error) {
-      log.error(`error load ${this.viewMode}`, error, { host: this.host.kind });
-      this.host.postMessage({ type: 'error', message: 'Failed to load tasks' });
+      postLoadError(this.post, this.viewMode, error, { host: this.host.kind });
       return;
     }
     await this.feed.load(opts);
@@ -203,6 +206,22 @@ export class TasksController {
         perfLog('render', { ms: message.ms, cards: message.cards });
         log.info('render', { host: this.host.kind, ms: message.ms, cards: message.cards });
         break;
+
+      case 'boardDump':
+        this.dumpReply?.({ columns: message.columns, cards: message.cards });
+        break;
+
+      case 'webviewError': {
+        const { message: text, stack, source, messageType } = message;
+        log.error('webview-error', undefined, {
+          host: this.host.kind,
+          source,
+          messageType,
+          message: text,
+          stack,
+        });
+        break;
+      }
 
       case 'openTask':
         openTaskFromBoard(this.host.kind, message);
@@ -417,8 +436,7 @@ export class TasksController {
       this.host.postMessage({ type: 'activeTabChanged', tab: 'docs' });
       this.host.postMessage({ type: 'documentsUpdated', documents });
     } catch (error) {
-      log.error('error load documents', error, { host: this.host.kind });
-      this.host.postMessage({ type: 'error', message: 'Failed to load documents' });
+      postLoadError(this.post, 'documents', error, { host: this.host.kind });
     }
   }
 
@@ -431,9 +449,28 @@ export class TasksController {
       this.host.postMessage({ type: 'activeTabChanged', tab: 'decisions' });
       this.host.postMessage({ type: 'decisionsUpdated', decisions });
     } catch (error) {
-      log.error('error load decisions', error, { host: this.host.kind });
-      this.host.postMessage({ type: 'error', message: 'Failed to load decisions' });
+      postLoadError(this.post, 'decisions', error, { host: this.host.kind });
     }
+  }
+
+  /** What this host's feed last posted, and what its webview holds; no reply within 2 s is none. */
+  async dump(timeoutMs = 2000): Promise<HostDump> {
+    const dump: HostDump = {
+      kind: this.host.kind,
+      mode: this.viewMode,
+      lastLoad: this.feed.lastLoadAt,
+      extension: this.feed.snapshot(),
+    };
+    if (!this.host.isReady()) return dump;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    dump.webview = await new Promise<HostDump['webview']>((resolve) => {
+      this.dumpReply = resolve;
+      timer = setTimeout(() => resolve(undefined), timeoutMs);
+      this.host.postMessage({ type: 'requestBoardDump' });
+    });
+    clearTimeout(timer);
+    this.dumpReply = undefined;
+    return dump;
   }
 
   /** Refresh dashboard statistics and send to webview */

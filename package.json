@@ -85,6 +85,10 @@
         "icon": "$(refresh)"
       },
       {
+        "command": "backlog.dumpBoardState",
+        "title": "Backlog: Dump Board State"
+      },
+      {
         "command": "backlog.openTaskDetail",
         "title": "Backlog: Open Task Detail"
       },
@@ -156,6 +160,9 @@
         {
           "command": "backlog.showDocsView",
           "when": "false"
+        },
+        {
+          "command": "backlog.dumpBoardState"
         }
       ],
       "view/title": [

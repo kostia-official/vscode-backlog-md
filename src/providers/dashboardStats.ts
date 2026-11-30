@@ -1,7 +1,7 @@
 import type { BacklogParser } from '../core/BacklogParser';
 import type { ExtensionMessage, Task } from '../core/types';
 import { lastSevenDays } from '../core/recentActivity';
-import { log } from '../core/log';
+import { postLoadError } from './loadError';
 
 export interface DashboardDeps {
   ready(): boolean;
@@ -25,8 +25,7 @@ export class DashboardFeed {
       this.deps.post({ type: 'statsUpdated', stats: await loadDashboardStats(parser) });
       this.scheduleMidnightRefresh();
     } catch (error) {
-      log.error('error load dashboard', error);
-      this.deps.post({ type: 'error', message: 'Failed to load statistics' });
+      postLoadError(this.deps.post, 'statistics', error);
     }
   }
 

@@ -4,7 +4,9 @@
 import { mount } from 'svelte';
 import Tasks from '../components/tasks/Tasks.svelte';
 import { installPerfRender } from '../lib/perfRender';
+import { installErrorReport } from '../lib/errorReport';
 
+installErrorReport();
 installPerfRender();
 
 // Mount the component to the #app element

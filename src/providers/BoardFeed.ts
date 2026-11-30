@@ -3,6 +3,7 @@ import type { ExtensionMessage, Task } from '../core/types';
 import { buildBoardTasks, diffBoard } from '../core/boardPayload';
 import { perfEnabled, perfLog } from '../core/perfLog';
 import { log } from '../core/log';
+import { postLoadError } from './loadError';
 import type { TasksViewMode } from './TasksController';
 
 export type BoardMode = 'kanban' | 'list' | 'drafts' | 'archived';
@@ -51,6 +52,8 @@ export class BoardFeed {
   private forceFull = false;
   private waiters: Array<() => void> = [];
   private reasons = new Set<LoadReason>();
+  /** When the last load finished, for the dump. */
+  lastLoadAt: number | undefined;
 
   constructor(private readonly deps: BoardFeedDeps) {}
 
@@ -68,6 +71,16 @@ export class BoardFeed {
   noteWrite(): Promise<void> {
     this.writeSeq++;
     return this.load({ reason: 'write' });
+  }
+
+  /** The ids of the cards last posted, by status. */
+  snapshot(): Record<string, string[]> {
+    const columns: Record<string, string[]> = {};
+    for (const json of this.lastPosted.values()) {
+      const card = JSON.parse(json) as { id: string; status: string };
+      (columns[card.status] ??= []).push(card.id);
+    }
+    return columns;
   }
 
   /** A new webview: the next load posts the whole board and every side message. */
@@ -89,12 +102,7 @@ export class BoardFeed {
         try {
           await this.run(reasons);
         } catch (error) {
-          log.error('error load', error, { host: this.deps.host(), reasons });
-          try {
-            this.deps.post({ type: 'error', message: 'Failed to load tasks' });
-          } catch (postError) {
-            log.error('error load: the error post failed', postError, { host: this.deps.host() });
-          }
+          postLoadError(this.deps.post, 'tasks', error, { host: this.deps.host(), reasons });
         } finally {
           waiters.forEach((resolve) => resolve());
         }
@@ -180,6 +188,7 @@ export class BoardFeed {
     cards: ReturnType<typeof buildBoardTasks>,
     statuses: string[]
   ): void {
+    this.lastLoadAt = Date.now();
     const counts = new Map<string, number>(statuses.map((s) => [s, 0]));
     for (const card of cards) counts.set(card.status, (counts.get(card.status) ?? 0) + 1);
     log.info('load', {

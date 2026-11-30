@@ -4,6 +4,7 @@ import { BacklogParser } from '../core/BacklogParser';
 import { TasksController, TasksHost, TasksViewMode, TaskSelectionRef } from './TasksController';
 import { getTasksWebviewHtml } from './tasksWebviewHtml';
 import type { LoadReason } from './BoardFeed';
+import type { HostDump } from '../core/boardDump';
 import { log } from '../core/log';
 
 /**
@@ -68,6 +69,11 @@ export class TasksViewProvider implements vscode.WebviewViewProvider {
 
   checkAndSendIntegrationState(): Promise<void> {
     return this.controller.checkAndSendIntegrationState();
+  }
+
+  /** The dump of the sidebar board; its webview part is none while the view is not ready. */
+  dump(): Promise<HostDump | undefined> {
+    return this.controller.dump();
   }
 
   refresh(reason?: LoadReason): Promise<void> {
