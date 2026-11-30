@@ -8,15 +8,20 @@ import { BacklogParser } from './core/BacklogParser';
 import { BacklogWriter } from './core/BacklogWriter';
 import { TaskCreatePanel } from './providers/TaskCreatePanel';
 import { FileWatcher } from './core/FileWatcher';
-import { readTaskHome, realpathOr, taskHomeGlob } from './core/taskHome';
+import { readTaskHome } from './core/taskHome';
+import { watchTaskHome } from './core/taskHomeWatch';
+import { activationLine, initLog, log } from './core/log';
+import type { LoadReason } from './providers/BoardFeed';
 import { BacklogCli } from './core/BacklogCli';
 import { wireWatcher, type WatcherTargets } from './core/wireWatcher';
-import type { TaskSource, DataSourceMode } from './core/types';
+import type { DataSourceMode } from './core/types';
 import { createBacklogDocumentSelector } from './language/documentSelector';
 import { BacklogCompletionProvider } from './language/BacklogCompletionProvider';
 import { BacklogDocumentLinkProvider } from './language/BacklogDocumentLinkProvider';
 import { BacklogHoverProvider } from './language/BacklogHoverProvider';
-import { initializeBacklog, type InitBacklogOptions } from './core/initBacklog';
+import { registerBoardCommands } from './commands/boardCommands';
+import { registerInitBacklogCommand } from './commands/initBacklogCommand';
+import { startRereadTriggers, type RereadReason } from './core/rereadTriggers';
 import { BacklogWorkspaceManager, type BacklogRoot } from './core/BacklogWorkspaceManager';
 import { detectPackageManager } from './core/AgentIntegrationDetector';
 
@@ -31,7 +36,9 @@ let workspaceStatusBarItem: vscode.StatusBarItem | undefined;
  * to all of them at once instead of poking each by name.
  */
 interface TasksBoardSurface {
-  refresh(): Promise<void>;
+  readonly kind: 'sidebar' | 'editor';
+  refresh(reason?: LoadReason): Promise<void>;
+  reread(reason: RereadReason): Promise<void>;
   setParser(parser: BacklogParser): void;
   setWorkspaceRoot(root: string): void;
   setDataSourceMode(mode: DataSourceMode, reason?: string): void;
@@ -40,12 +47,12 @@ interface TasksBoardSurface {
 }
 
 export function activate(context: vscode.ExtensionContext) {
-  console.log('[Backlog.md] Extension activating...');
-  console.log('[Backlog.md] Extension URI:', context.extensionUri.toString());
-  console.log(
-    '[Backlog.md] Workspace folders:',
-    vscode.workspace.workspaceFolders?.map((f) => f.uri.fsPath)
-  );
+  const channel = vscode.window.createOutputChannel('Backlog', { log: true });
+  context.subscriptions.push(channel, { dispose: () => initLog(undefined) });
+  initLog(channel);
+  log.info('activate start', {
+    folders: vscode.workspace.workspaceFolders?.map((f) => f.uri.fsPath) ?? [],
+  });
 
   // Initialize workspace manager
   const manager = new BacklogWorkspaceManager(context.workspaceState);
@@ -54,12 +61,6 @@ export function activate(context: vscode.ExtensionContext) {
   manager.startWatching();
 
   const backlogFolder = activeRoot?.backlogPath;
-
-  if (!backlogFolder) {
-    console.log('[Backlog.md] No backlog folder found in workspace');
-  } else {
-    console.log('[Backlog.md] Found backlog folder:', backlogFolder);
-  }
 
   // Initialize parser (may be undefined if no backlog folder)
   let parser = activeRoot
@@ -98,19 +99,15 @@ export function activate(context: vscode.ExtensionContext) {
       vscode.languages.registerDocumentLinkProvider(selector, linkProvider),
       vscode.languages.registerHoverProvider(selector, hoverProvider)
     );
-    console.log('[Backlog.md] Language providers registered for:', backlogDir);
   }
 
-  if (parser && activeRoot) {
-    console.log('[Backlog.md] Parser initialized');
-    void registerLanguageProviders(parser, activeRoot.backlogDir);
-  }
+  void logBoard(parser, activeRoot);
+  if (parser && activeRoot) void registerLanguageProviders(parser, activeRoot.backlogDir);
 
   // Initialize file watcher (only if backlog folder exists)
   if (backlogFolder) {
     fileWatcher = new FileWatcher(backlogFolder);
-    if (parser) watchTaskHome(fileWatcher, parser);
-    console.log('[Backlog.md] File watcher initialized');
+    if (parser) watchTaskHomeOf(fileWatcher, parser);
     context.subscriptions.push(fileWatcher);
   }
 
@@ -119,7 +116,6 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider('backlog.kanban', tasksProvider)
   );
-  console.log('[Backlog.md] Tasks view provider registered');
 
   // Editor-tab host for the same Tasks board (opened on demand, synced via disk)
   const tasksPanelProvider = new TasksPanelProvider(context.extensionUri, parser, context);
@@ -128,6 +124,26 @@ export function activate(context: vscode.ExtensionContext) {
   // Both Tasks board surfaces (sidebar + editor tab) are driven together — fan
   // every cross-cutting update out to all of them so they stay in sync.
   const tasksHosts: TasksBoardSurface[] = [tasksProvider, tasksPanelProvider];
+  // A failed board load is logged with its host and reason.
+  const refreshBoards = (reason: LoadReason) => {
+    for (const host of tasksHosts)
+      host
+        .refresh(reason)
+        .catch((error) => log.error('error refresh', error, { host: host.kind, reason }));
+  };
+  context.subscriptions.push(
+    startRereadTriggers({
+      onWindowState: (listener) => vscode.window.onDidChangeWindowState(listener),
+      focused: vscode.window.state.focused,
+      intervalMs: 60_000,
+      reread: (reason) => {
+        for (const host of tasksHosts)
+          host
+            .reread(reason)
+            .catch((error) => log.error('error reread', error, { host: host.kind, reason }));
+      },
+    })
+  );
   const workspaceRootPath = activeRoot?.projectRoot;
   if (workspaceRootPath) {
     tasksHosts.forEach((host) => host.setWorkspaceRoot(workspaceRootPath));
@@ -137,7 +153,7 @@ export function activate(context: vscode.ExtensionContext) {
     context.extensionUri,
     parser,
     context,
-    () => tasksHosts.forEach((host) => host.refresh())
+    () => refreshBoards('preview')
   );
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider('backlog.taskPreview', taskPreviewProvider, {
@@ -145,7 +161,6 @@ export function activate(context: vscode.ExtensionContext) {
     })
   );
   tasksProvider.setTaskSelectionHandler((taskRef) => taskPreviewProvider.selectTask(taskRef));
-  console.log('[Backlog.md] Task preview view provider registered');
 
   // Create Task Detail provider for opening task details in editor
   const taskDetailProvider = new TaskDetailProvider(context.extensionUri, parser);
@@ -153,11 +168,10 @@ export function activate(context: vscode.ExtensionContext) {
     taskDetailProvider.setBacklogPath(backlogFolder);
   }
   const watcherTargets: WatcherTargets = {
-    refreshBoards: () => tasksHosts.forEach((host) => host.refresh()),
+    refreshBoards,
     refreshPreview: () => taskPreviewProvider.refresh(),
     fileChanged: (uri) => TaskDetailProvider.onFileChanged(uri, taskDetailProvider),
   };
-  console.log('[Backlog.md] Task detail provider created');
 
   // Track active edited task for board highlighting and routing
   TaskDetailProvider.onActiveTaskChanged((taskId) => {
@@ -166,13 +180,10 @@ export function activate(context: vscode.ExtensionContext) {
 
   // Create Content Detail provider for opening docs/decisions in editor
   const contentDetailProvider = new ContentDetailProvider(context.extensionUri, parser);
-  console.log('[Backlog.md] Content detail provider created');
 
   // --- switchActiveBacklog: consolidated reinit logic ---
   function switchActiveBacklog(root: BacklogRoot | undefined) {
     if (!root) return;
-
-    console.log('[Backlog.md] Switching active backlog to:', root.backlogPath);
 
     // Dispose old file watcher and its pending batch
     watcherWiring?.dispose();
@@ -183,7 +194,7 @@ export function activate(context: vscode.ExtensionContext) {
     // Create new parser and file watcher
     parser = new BacklogParser(root.backlogPath, root.configPath, root.projectRoot);
     fileWatcher = new FileWatcher(root.backlogPath);
-    watchTaskHome(fileWatcher, parser);
+    watchTaskHomeOf(fileWatcher, parser);
     context.subscriptions.push(fileWatcher);
 
     watcherWiring = wireWatcher(fileWatcher, watcherTargets);
@@ -196,11 +207,11 @@ export function activate(context: vscode.ExtensionContext) {
     taskDetailProvider.setBacklogPath(root.backlogPath);
     contentDetailProvider.setParser(parser);
 
+    void logBoard(parser, root);
     // Re-register language providers (selector may differ per backlog dir)
     void registerLanguageProviders(parser, root.backlogDir);
 
-    // Refresh views
-    tasksHosts.forEach((host) => host.refresh());
+    refreshBoards('switch');
 
     // Check cross-branch config for the new root
     checkCrossBranchConfig(parser, context, tasksHosts);
@@ -243,371 +254,16 @@ export function activate(context: vscode.ExtensionContext) {
   }
   updateWorkspaceStatusBar(manager);
 
-  // Register commands
-  context.subscriptions.push(
-    vscode.commands.registerCommand('backlog.openKanban', () => {
-      vscode.commands.executeCommand('backlog.kanban.focus');
-    })
-  );
-
-  // Open the Tasks board as a full editor tab (synced with the sidebar)
-  context.subscriptions.push(
-    vscode.commands.registerCommand('backlog.openTasksInEditor', () => {
-      tasksPanelProvider.reveal();
-    })
-  );
-
-  context.subscriptions.push(
-    vscode.commands.registerCommand('backlog.openTaskList', () => {
-      vscode.commands.executeCommand('backlog.taskList.focus');
-    })
-  );
-
-  context.subscriptions.push(
-    vscode.commands.registerCommand('backlog.openDashboard', () => {
-      tasksProvider.setViewMode('dashboard');
-      vscode.commands.executeCommand('backlog.kanban.focus');
-    })
-  );
-
-  context.subscriptions.push(
-    vscode.commands.registerCommand('backlog.refresh', () => {
-      tasksHosts.forEach((host) => host.refresh());
-    })
-  );
-
-  // Register 3-way view mode toggle commands (kanban | list | drafts)
-  context.subscriptions.push(
-    vscode.commands.registerCommand('backlog.showListView', () => {
-      tasksProvider.setViewMode('list');
-      vscode.commands.executeCommand('setContext', 'backlog.viewMode', 'list');
-    })
-  );
-
-  context.subscriptions.push(
-    vscode.commands.registerCommand('backlog.showKanbanView', () => {
-      tasksProvider.setViewMode('kanban');
-      vscode.commands.executeCommand('setContext', 'backlog.viewMode', 'kanban');
-    })
-  );
-
-  context.subscriptions.push(
-    vscode.commands.registerCommand('backlog.showDraftsView', () => {
-      tasksProvider.setViewMode('drafts');
-      vscode.commands.executeCommand('setContext', 'backlog.viewMode', 'drafts');
-    })
-  );
-
-  context.subscriptions.push(
-    vscode.commands.registerCommand('backlog.showArchivedView', () => {
-      tasksProvider.setViewMode('archived');
-      vscode.commands.executeCommand('setContext', 'backlog.viewMode', 'archived');
-    })
-  );
-
-  context.subscriptions.push(
-    vscode.commands.registerCommand('backlog.showDocsView', () => {
-      tasksProvider.setViewMode('docs');
-      vscode.commands.executeCommand('setContext', 'backlog.viewMode', 'docs');
-    })
-  );
-
-  context.subscriptions.push(
-    vscode.commands.registerCommand('backlog.showDecisionsView', () => {
-      tasksProvider.setViewMode('decisions');
-      vscode.commands.executeCommand('setContext', 'backlog.viewMode', 'decisions');
-    })
-  );
-
-  context.subscriptions.push(
-    vscode.commands.registerCommand('backlog.openDocumentDetail', (docId: string) => {
-      contentDetailProvider.openDocument(docId);
-    })
-  );
-
-  context.subscriptions.push(
-    vscode.commands.registerCommand('backlog.openDecisionDetail', (decisionId: string) => {
-      contentDetailProvider.openDecision(decisionId);
-    })
-  );
-
-  // Initialize context for view mode: derive from saved state
-  const savedDraftsMode = context.globalState.get<boolean>('backlog.showingDrafts', false);
-  const savedViewMode = savedDraftsMode
-    ? 'drafts'
-    : context.globalState.get<
-        'kanban' | 'list' | 'drafts' | 'archived' | 'dashboard' | 'docs' | 'decisions'
-      >('backlog.viewMode', 'kanban');
-  vscode.commands.executeCommand('setContext', 'backlog.viewMode', savedViewMode);
-
-  // Register filter by label command (used by task detail clickable labels)
-  context.subscriptions.push(
-    vscode.commands.registerCommand('backlog.filterByLabel', async (label: string) => {
-      // The board the user sees is the editor tab when open, else the sidebar,
-      // which must be focused to have a webview that receives the label.
-      if (tasksPanelProvider.isOpen()) return tasksPanelProvider.filterByLabel(label);
-      await vscode.commands.executeCommand('backlog.kanban.focus');
-      tasksProvider.filterByLabel(label);
-    })
-  );
-
-  context.subscriptions.push(
-    vscode.commands.registerCommand(
-      'backlog.openTaskDetail',
-      (
-        task: string | { taskId: string; filePath?: string; source?: TaskSource; branch?: string },
-        options?: { preserveFocus?: boolean; viewColumn?: vscode.ViewColumn }
-      ) => {
-        taskDetailProvider.openTask(task, options);
-      }
-    )
-  );
-
-  // Register open markdown command
-  const openMarkdownCommand = async () => {
-    const taskId = TaskDetailProvider.getCurrentTaskId();
-    if (!taskId) {
-      vscode.window.showInformationMessage('No task is currently open');
-      return;
-    }
-    if (!parser) {
-      vscode.window.showErrorMessage('No backlog folder found');
-      return;
-    }
-    const task = await parser.getTask(taskId);
-    if (task?.filePath) {
-      vscode.commands.executeCommand('vscode.open', vscode.Uri.file(realpathOr(task.filePath)));
-    }
-  };
-
-  context.subscriptions.push(
-    vscode.commands.registerCommand('backlog.openMarkdown', openMarkdownCommand)
-  );
-
-  // Backward-compatible alias for older keybindings/macros
-  context.subscriptions.push(
-    vscode.commands.registerCommand('backlog.openRawMarkdown', openMarkdownCommand)
-  );
-
-  // Register backlog.selectBacklog command
-  context.subscriptions.push(
-    vscode.commands.registerCommand('backlog.selectBacklog', async () => {
-      await manager.selectBacklog();
-    })
-  );
-
-  // Register backlog init command
-  context.subscriptions.push(
-    vscode.commands.registerCommand('backlog.init', async (args?: { defaults?: boolean }) => {
-      // Get workspace root
-      const workspaceFolders = vscode.workspace.workspaceFolders;
-      if (!workspaceFolders || workspaceFolders.length === 0) {
-        vscode.window.showErrorMessage('No workspace folder open. Please open a folder first.');
-        return;
-      }
-
-      let selectedFolder: vscode.WorkspaceFolder;
-      if (workspaceFolders.length === 1) {
-        selectedFolder = workspaceFolders[0];
-      } else {
-        const picked = await vscode.window.showWorkspaceFolderPick({
-          placeHolder: 'Select workspace folder to initialize backlog in',
-        });
-        if (!picked) return;
-        selectedFolder = picked;
-      }
-
-      // Check if this specific folder already has a backlog
-      const { resolveBacklogDirectory } = await import('./core/resolveBacklogDirectory.js');
-      const existingResolution = resolveBacklogDirectory(selectedFolder.uri.fsPath);
-      if (existingResolution.backlogPath) {
-        const { existsSync } = await import('fs');
-        if (existsSync(existingResolution.backlogPath)) {
-          vscode.window.showInformationMessage(
-            `A backlog folder already exists in ${selectedFolder.name} at ${existingResolution.backlogDir}/.`
-          );
-          return;
-        }
-      }
-
-      const workspaceRoot = selectedFolder.uri.fsPath;
-      let options: InitBacklogOptions;
-
-      if (args?.defaults) {
-        // Quick init with defaults
-        const folderName = workspaceRoot.split(/[\\/]/).pop() || 'My Project';
-        options = {
-          projectName: folderName,
-          taskPrefix: 'task',
-          statuses: ['To Do', 'In Progress', 'Done'],
-        };
-      } else {
-        // Customization wizard
-        const folderName = workspaceRoot.split(/[\\/]/).pop() || 'My Project';
-
-        const projectName = await vscode.window.showInputBox({
-          prompt: 'Project name',
-          value: folderName,
-          validateInput: (value) => (value.trim() ? null : 'Project name cannot be empty'),
-        });
-        if (projectName === undefined) return;
-
-        const taskPrefix = await vscode.window.showInputBox({
-          prompt: 'Task ID prefix (letters only, e.g. "task" → TASK-1)',
-          value: 'task',
-          validateInput: (value) =>
-            /^[a-zA-Z]+$/.test(value) ? null : 'Prefix must contain only letters (a-z, A-Z)',
-        });
-        if (taskPrefix === undefined) return;
-
-        const statusesInput = await vscode.window.showInputBox({
-          prompt: 'Statuses (comma-separated)',
-          value: 'To Do, In Progress, Done',
-          validateInput: (value) => {
-            const items = value
-              .split(',')
-              .map((s) => s.trim())
-              .filter(Boolean);
-            return items.length >= 2 ? null : 'At least 2 statuses required';
-          },
-        });
-        if (statusesInput === undefined) return;
-
-        options = {
-          projectName: projectName.trim(),
-          taskPrefix: taskPrefix.trim(),
-          statuses: statusesInput
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean),
-        };
-
-        // Advanced settings wizard (matches upstream advanced-config-wizard flow)
-        const advancedChoice = await vscode.window.showQuickPick(['No', 'Yes'], {
-          placeHolder: 'Configure advanced settings now?',
-        });
-        if (advancedChoice === undefined) return;
-
-        if (advancedChoice === 'Yes') {
-          // Cross-branch tracking
-          const crossBranch = await vscode.window.showQuickPick(['Yes', 'No'], {
-            placeHolder: 'Check task states across active branches?',
-          });
-          if (crossBranch === undefined) return;
-          options.checkActiveBranches = crossBranch === 'Yes';
-
-          if (options.checkActiveBranches) {
-            const remoteOps = await vscode.window.showQuickPick(['Yes', 'No'], {
-              placeHolder: 'Check task states in remote branches?',
-            });
-            if (remoteOps === undefined) return;
-            options.remoteOperations = remoteOps === 'Yes';
-
-            const branchDays = await vscode.window.showInputBox({
-              prompt: 'How many days should a branch be considered active?',
-              value: '30',
-              validateInput: (value) => {
-                const n = parseInt(value, 10);
-                return n >= 1 && n <= 365 ? null : 'Enter a number between 1 and 365';
-              },
-            });
-            if (branchDays === undefined) return;
-            options.activeBranchDays = parseInt(branchDays, 10);
-          }
-
-          // Git settings
-          const bypassHooks = await vscode.window.showQuickPick(['No', 'Yes'], {
-            placeHolder: 'Bypass git hooks when committing?',
-          });
-          if (bypassHooks === undefined) return;
-          options.bypassGitHooks = bypassHooks === 'Yes';
-
-          const autoCommit = await vscode.window.showQuickPick(['No', 'Yes'], {
-            placeHolder: 'Enable automatic commits for Backlog operations?',
-          });
-          if (autoCommit === undefined) return;
-          options.autoCommit = autoCommit === 'Yes';
-
-          // Zero-padded IDs
-          const zeroPadded = await vscode.window.showQuickPick(['No', 'Yes'], {
-            placeHolder: 'Enable zero-padded IDs for consistent formatting? (e.g. TASK-001)',
-          });
-          if (zeroPadded === undefined) return;
-
-          if (zeroPadded === 'Yes') {
-            const padWidth = await vscode.window.showInputBox({
-              prompt: 'Number of digits for zero-padding (e.g. 3 → TASK-001)',
-              value: '3',
-              validateInput: (value) => {
-                const n = parseInt(value, 10);
-                return n >= 1 && n <= 10 ? null : 'Enter a number between 1 and 10';
-              },
-            });
-            if (padWidth === undefined) return;
-            options.zeroPaddedIds = parseInt(padWidth, 10);
-          }
-
-          // Editor
-          const editorCmd = await vscode.window.showInputBox({
-            prompt: 'Default editor command (leave blank to use system default)',
-            placeHolder: "e.g. 'code --wait', 'vim', 'nano'",
-            value: '',
-          });
-          if (editorCmd === undefined) return;
-          if (editorCmd.trim()) {
-            options.defaultEditor = editorCmd.trim();
-          }
-
-          // Web UI settings
-          const webUi = await vscode.window.showQuickPick(['No', 'Yes'], {
-            placeHolder: 'Configure web UI settings now?',
-          });
-          if (webUi === undefined) return;
-
-          if (webUi === 'Yes') {
-            const port = await vscode.window.showInputBox({
-              prompt: 'Default web UI port',
-              value: '6420',
-              validateInput: (value) => {
-                const n = parseInt(value, 10);
-                return n >= 1 && n <= 65535 ? null : 'Enter a port between 1 and 65535';
-              },
-            });
-            if (port === undefined) return;
-            options.defaultPort = parseInt(port, 10);
-
-            const autoOpen = await vscode.window.showQuickPick(['Yes', 'No'], {
-              placeHolder: 'Automatically open browser when starting web UI?',
-            });
-            if (autoOpen === undefined) return;
-            options.autoOpenBrowser = autoOpen === 'Yes';
-          }
-        }
-      }
-
-      try {
-        const newBacklogPath = initializeBacklog(workspaceRoot, options);
-        console.log('[Backlog.md] Backlog initialized at:', newBacklogPath);
-
-        // Add the new root to the manager — this fires onDidChangeActiveRoot → switchActiveBacklog
-        manager.addRoot({
-          backlogPath: newBacklogPath,
-          backlogDir: 'backlog', // init always creates backlog/
-          projectRoot: workspaceRoot,
-          workspaceFolder: selectedFolder,
-          label: selectedFolder.name,
-        });
-
-        vscode.window.showInformationMessage(`Backlog initialized in ${newBacklogPath}`);
-
-        // Check agent integration after init (switchActiveBacklog already fires,
-        // but we also need to check in case the view was already resolved)
-        tasksProvider.checkAndSendIntegrationState();
-      } catch (error) {
-        vscode.window.showErrorMessage(`Failed to initialize backlog: ${error}`);
-      }
-    })
-  );
+  registerBoardCommands(context, {
+    manager,
+    tasksProvider,
+    tasksPanelProvider,
+    taskDetailProvider,
+    contentDetailProvider,
+    getParser: () => parser,
+    refreshBoards,
+  });
+  context.subscriptions.push(registerInitBacklogCommand(manager, tasksProvider));
 
   // Register agent integration setup command
   context.subscriptions.push(
@@ -658,7 +314,7 @@ export function activate(context: vscode.ExtensionContext) {
       }
 
       TaskCreatePanel.show(context.extensionUri, writer, parser, activeBacklogPath, {
-        tasksProvider,
+        tasksProvider: { refresh: () => void tasksProvider.refresh('write') },
         taskDetailProvider,
       });
     })
@@ -692,7 +348,7 @@ export function activate(context: vscode.ExtensionContext) {
         );
         parser.invalidateMilestoneCache();
         vscode.window.showInformationMessage(`Created milestone "${milestone.name}"`);
-        tasksProvider.refresh();
+        void tasksProvider.refresh('command');
       } catch (error) {
         vscode.window.showErrorMessage(`Failed to create milestone: ${error}`);
       }
@@ -705,7 +361,7 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('backlog.taskIdDisplay')) {
-        tasksHosts.forEach((host) => host.refresh());
+        refreshBoards('config');
       }
     })
   );
@@ -715,8 +371,6 @@ export function activate(context: vscode.ExtensionContext) {
     checkCrossBranchConfig(parser, context, tasksHosts);
     tasksHosts.forEach((host) => host.checkAndSendIntegrationState());
   }
-
-  console.log('[Backlog.md] Extension activation complete!');
 }
 
 export function deactivate() {
@@ -732,18 +386,20 @@ export function deactivate() {
   }
 }
 
-/**
- * With `task_home`, task files are symlinks into directories outside the
- * backlog folder; watch those real files too. Skipped when the watcher was
- * replaced meanwhile. A change of `task_home` needs a window reload.
- */
-function watchTaskHome(watcher: FileWatcher, parser: BacklogParser): void {
-  void parser.getConfig().then((config) => {
-    const taskHome = readTaskHome(config);
-    if (taskHome && fileWatcher === watcher) {
-      watcher.addPattern(parser.getProjectRoot(), taskHomeGlob(taskHome));
-    }
-  });
+/** The `task_home` watch of this watcher; it adds nothing once the watcher was replaced. */
+function watchTaskHomeOf(watcher: FileWatcher, parser: BacklogParser): void {
+  void watchTaskHome(watcher, parser, () => fileWatcher === watcher);
+}
+
+/** The `activate` line: the board root, its config file and statuses, or that there is none. */
+async function logBoard(parser: BacklogParser | undefined, root: BacklogRoot | undefined) {
+  if (!parser || !root) return log.info(activationLine(undefined, []));
+  try {
+    const statuses = await parser.getStatuses();
+    log.info(activationLine({ root: root.backlogPath, configPath: root.configPath }, statuses));
+  } catch (error) {
+    log.error('error activate: statuses not read', error, { root: root.backlogPath });
+  }
 }
 
 /**
@@ -762,12 +418,11 @@ async function checkCrossBranchConfig(
 
     if (!crossBranchEnabled) {
       // Local-only mode is configured (or default) - hide status bar
-      console.log('[Backlog.md] Cross-branch features not enabled in config');
       return;
     }
 
     // Cross-branch features are enabled - native support is now available
-    console.log('[Backlog.md] Cross-branch features enabled, using native git support');
+    log.info('activate cross-branch mode');
 
     // Create status bar item
     crossBranchStatusBarItem = BacklogCli.createStatusBarItem();
@@ -779,6 +434,6 @@ async function checkCrossBranchConfig(
     // Notify the tasks boards about the data source mode
     tasksHosts.forEach((host) => host.setDataSourceMode('cross-branch'));
   } catch (error) {
-    console.error('[Backlog.md] Error checking cross-branch config:', error);
+    log.error('error cross-branch config', error);
   }
 }

@@ -3,6 +3,8 @@ import { WebviewMessage, DataSourceMode } from '../core/types';
 import { BacklogParser } from '../core/BacklogParser';
 import { TasksController, TasksHost } from './TasksController';
 import { getTasksWebviewHtml } from './tasksWebviewHtml';
+import type { LoadReason } from './BoardFeed';
+import type { RereadReason } from '../core/rereadTriggers';
 
 /**
  * Editor-tab host for the unified Tasks board.
@@ -18,6 +20,7 @@ import { getTasksWebviewHtml } from './tasksWebviewHtml';
  * panel is open and otherwise remembers them for the next open.
  */
 export class TasksPanelProvider {
+  readonly kind = 'editor';
   private panel: vscode.WebviewPanel | undefined;
   private controller: TasksController | undefined;
 
@@ -65,8 +68,12 @@ export class TasksPanelProvider {
     return this.controller?.checkAndSendIntegrationState() ?? Promise.resolve();
   }
 
-  refresh(): Promise<void> {
-    return this.controller?.refresh() ?? Promise.resolve();
+  reread(reason: RereadReason): Promise<void> {
+    return this.controller?.reread(reason) ?? Promise.resolve();
+  }
+
+  refresh(reason?: LoadReason): Promise<void> {
+    return this.controller?.refresh({ reason }) ?? Promise.resolve();
   }
 
   /** Whether the editor-tab board is currently open. */
@@ -113,9 +120,7 @@ export class TasksPanelProvider {
 
     const host: TasksHost = {
       kind: 'editor',
-      postMessage: (message) => {
-        this.panel?.webview.postMessage(message);
-      },
+      postMessage: (message) => this.panel?.webview.postMessage(message),
       isReady: () => this.panel !== undefined,
     };
     const controller = new TasksController(host, this.parser, this.context);
@@ -135,6 +140,13 @@ export class TasksPanelProvider {
       await controller.handleMessage(message);
     });
 
+    // Also fires on active and column changes: re-read only when the panel turns visible.
+    let visible = panel.visible;
+    panel.onDidChangeViewState(() => {
+      if (panel.visible && !visible) void controller.reread('visible');
+      visible = panel.visible;
+    });
+
     panel.onDidDispose(() => {
       this.panel = undefined;
       this.controller = undefined;
@@ -143,7 +155,7 @@ export class TasksPanelProvider {
     // Initial load. The webview also posts {type:'refresh'} on mount, so data
     // arrives even if these early messages race the bundle load.
     controller.loadPersistedState();
-    controller.refresh();
+    controller.refresh({ reason: 'webview' });
     controller.checkAndSendIntegrationState();
   }
 

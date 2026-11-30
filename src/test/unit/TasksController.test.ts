@@ -90,10 +90,10 @@ describe('TasksController', () => {
     expect(postedTypes()).toEqual(['noBacklogFolder']);
   });
 
-  it('setViewMode persists to globalState and posts activeTabChanged', () => {
+  it('setViewMode persists to workspaceState and posts activeTabChanged', () => {
     const controller = new TasksController(host, mockParser, mockContext);
     controller.setViewMode('list');
-    expect(mockContext.globalState.get('backlog.viewMode')).toBe('list');
+    expect(mockContext.workspaceState.get('backlog.viewMode')).toBe('list');
     expect(posted).toContainEqual({ type: 'activeTabChanged', tab: 'list' });
     expect(posted).toContainEqual({ type: 'viewModeChanged', viewMode: 'list' });
   });
@@ -161,7 +161,7 @@ describe('TasksController', () => {
       const controller = new TasksController(host, mockParser, mockContext);
       controller.setViewMode('kanban');
       controller.filterByLabel('bug');
-      await mockContext.globalState.update('backlog.viewMode', 'dashboard');
+      await mockContext.workspaceState.update('backlog.viewMode', 'dashboard');
       controller.loadPersistedState();
       posted = [];
       await controller.refresh();
@@ -329,8 +329,8 @@ describe('TasksController', () => {
     );
   });
 
-  it('loadPersistedState restores the saved view mode from globalState', async () => {
-    await mockContext.globalState.update('backlog.viewMode', 'list');
+  it('loadPersistedState restores the saved view mode from workspaceState', async () => {
+    await mockContext.workspaceState.update('backlog.viewMode', 'list');
     const controller = new TasksController(host, mockParser, mockContext);
     controller.loadPersistedState();
     await controller.refresh();

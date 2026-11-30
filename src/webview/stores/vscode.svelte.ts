@@ -16,6 +16,8 @@
  *   });
  */
 
+import { reportError } from '../lib/errorReport';
+
 export interface VsCodeMessage {
   type: string;
   [key: string]: unknown;
@@ -114,6 +116,7 @@ function installMessageListener(): void {
         handler(message);
       } catch (error) {
         console.error('[vscode.svelte.ts] Error in message handler:', error);
+        reportError(error, 'message-handler', message?.type);
       }
     });
   });

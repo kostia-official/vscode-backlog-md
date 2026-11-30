@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { log } from './log';
 
 /**
  * Watches the backlog folder for file changes and notifies listeners
@@ -19,9 +20,10 @@ export class FileWatcher implements vscode.Disposable {
 
   /**
    * Also watch `glob` under `base` — e.g. the task directories that the
-   * symlinks under the backlog folder point into.
+   * symlinks under the backlog folder point into. Writes a `watch` line.
    */
   addPattern(base: string, glob: string): void {
+    log.info('watch pattern', { base, glob });
     const watcher = vscode.workspace.createFileSystemWatcher(
       new vscode.RelativePattern(base, glob)
     );

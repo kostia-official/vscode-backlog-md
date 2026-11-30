@@ -1,8 +1,10 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { reorderTasks, updateTaskStatus, type BoardWriteHost } from '../../providers/boardWrites';
 import type { BacklogParser } from '../../core/BacklogParser';
 import type { BacklogWriter } from '../../core/BacklogWriter';
 import type { ExtensionMessage, Task } from '../../core/types';
+import { initLog } from '../../core/log';
+import { fakeLog } from './helpers/fakeLog';
 
 const card = (id: string, extra: Partial<Task> = {}) =>
   ({
@@ -89,5 +91,38 @@ describe('board writes', () => {
       ['C', 'Moved A; reorder of the column failed'],
     ]);
     expect(t.host.noteWrite).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('board writes log', () => {
+  afterEach(() => initLog(undefined));
+
+  it('A drag to another column', async () => {
+    const log = fakeLog();
+    const t = setup([
+      card('A', { filePath: '/b/tasks/a.md' }),
+      card('B', { filePath: '/b/tasks/b.md' }),
+    ]);
+    await updateTaskStatus(t.host, 'A', 'In Progress', 3, [{ taskId: 'B', ordinal: 4 }]);
+    const drop = log.find('drop move', 'info');
+    expect(drop.map((l) => log.fields(l.line))).toEqual([
+      { ids: ['A', 'B'], status: 'In Progress', ordinals: { A: 3, B: 4 } },
+    ]);
+    expect(log.find('write ', 'info').map((l) => log.fields(l.line))).toEqual([
+      { id: 'A', path: '/b/tasks/a.md', fields: { status: 'In Progress', ordinal: 3 } },
+      { id: 'B', path: '/b/tasks/b.md', fields: { ordinal: 4 } },
+    ]);
+    expect(log.fields(log.find('drop done', 'info')[0].line)).toEqual({ ids: ['A', 'B'] });
+  });
+
+  it('A failed write', async () => {
+    const log = fakeLog();
+    const t = setup([card('A')], () => true);
+    await updateTaskStatus(t.host, 'A', 'Done', undefined);
+    const errors = log.find('error write', 'error').map((l) => log.fields(l.line));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ id: 'A', status: 'Done', message: 'disk' });
+    expect(errors[0].stack).toContain('Error: disk');
+    expect(log.find('drop done')).toHaveLength(0);
   });
 });

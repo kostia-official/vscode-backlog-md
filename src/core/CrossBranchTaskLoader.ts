@@ -2,6 +2,7 @@ import * as path from 'path';
 import { GitBranchService, BranchInfo } from './GitBranchService';
 import { BacklogParser } from './BacklogParser';
 import { Task, BacklogConfig, TaskResolutionStrategy, TaskSource } from './types';
+import { log } from './log';
 
 /**
  * Default number of days to look back for active branches
@@ -110,10 +111,7 @@ export class CrossBranchTaskLoader {
       const branches = await this.getBranchesToScan();
       const currentBranch = await this.gitService.getCurrentBranch();
 
-      console.log(
-        `[CrossBranchTaskLoader] Scanning ${branches.length} branches:`,
-        branches.map((b) => b.name)
-      );
+      log.debug('cross-branch scan', { branches: branches.map((b) => b.name) });
 
       // Phase 0: Load current branch tasks from disk + get their git timestamps
       const [localTasks, localModifiedMap] = await Promise.all([
@@ -176,9 +174,10 @@ export class CrossBranchTaskLoader {
         this.shouldHydrate(entry, localTaskMap, strategy)
       );
 
-      console.log(
-        `[CrossBranchTaskLoader] Index: ${allIndexEntries.length} entries, hydrating ${entriesToHydrate.length}`
-      );
+      log.debug('cross-branch index', {
+        entries: allIndexEntries.length,
+        hydrating: entriesToHydrate.length,
+      });
 
       // Phase 3: Hydrate — read full content only for needed entries (parallel batches)
       const hydratedTasks: Task[] = [];
@@ -208,12 +207,14 @@ export class CrossBranchTaskLoader {
       // Phase 5: Filter by state — exclude tasks whose latest state is completed/archived/draft
       const filteredTasks = this.filterByLatestState(mergedTasks, allStateEntries);
 
-      console.log(
-        `[CrossBranchTaskLoader] Loaded ${filteredTasks.length} tasks (${mergedTasks.length - filteredTasks.length} filtered by state) from ${branches.length} branches`
-      );
+      log.debug('cross-branch loaded', {
+        tasks: filteredTasks.length,
+        filteredByState: mergedTasks.length - filteredTasks.length,
+        branches: branches.length,
+      });
       return filteredTasks;
     } catch (error) {
-      console.error('[CrossBranchTaskLoader] Error loading cross-branch tasks:', error);
+      log.error('error cross-branch tasks', error);
       throw error;
     }
   }
@@ -340,10 +341,10 @@ export class CrossBranchTaskLoader {
 
       return task;
     } catch (error) {
-      console.error(
-        `[CrossBranchTaskLoader] Error hydrating ${entry.filename} on ${entry.branch}:`,
-        error
-      );
+      log.error('error cross-branch task file', error, {
+        path: entry.filename,
+        branch: entry.branch,
+      });
       return null;
     }
   }

@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import * as vscode from 'vscode';
 import { FileWatcher } from '../../core/FileWatcher';
+import { initLog } from '../../core/log';
+import { fakeLog } from './helpers/fakeLog';
 
 type Handler = (uri: vscode.Uri) => void;
 
@@ -59,5 +61,23 @@ describe('FileWatcher.addPattern', () => {
 
     watcher.dispose();
     expect(created.every((w) => vi.mocked(w.dispose).mock.calls.length === 1)).toBe(true);
+  });
+});
+
+describe('FileWatcher log', () => {
+  it('Watch patterns at activation', () => {
+    const log = fakeLog();
+    try {
+      const watcher = new FileWatcher('/p/board');
+      watcher.addPattern('/p', 'tasks-management/*-*/task.md');
+      const lines = log.find('watch pattern', 'info').map((l) => log.fields(l.line));
+      expect(lines).toEqual([
+        { base: '/p/board', glob: '**/*.md' },
+        { base: '/p', glob: 'tasks-management/*-*/task.md' },
+      ]);
+      watcher.dispose();
+    } finally {
+      initLog(undefined);
+    }
   });
 });

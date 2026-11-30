@@ -3,6 +3,9 @@ import { WebviewMessage, DataSourceMode } from '../core/types';
 import { BacklogParser } from '../core/BacklogParser';
 import { TasksController, TasksHost, TasksViewMode, TaskSelectionRef } from './TasksController';
 import { getTasksWebviewHtml } from './tasksWebviewHtml';
+import type { LoadReason } from './BoardFeed';
+import type { RereadReason } from '../core/rereadTriggers';
+import { log } from '../core/log';
 
 /**
  * Sidebar (activity-bar) host for the unified Tasks board.
@@ -13,6 +16,7 @@ import { getTasksWebviewHtml } from './tasksWebviewHtml';
  * (`TasksPanelProvider`); see {@link TasksHost}.
  */
 export class TasksViewProvider implements vscode.WebviewViewProvider {
+  readonly kind = 'sidebar';
   private _view?: vscode.WebviewView;
   private readonly controller: TasksController;
 
@@ -23,10 +27,9 @@ export class TasksViewProvider implements vscode.WebviewViewProvider {
   ) {
     const host: TasksHost = {
       kind: 'sidebar',
-      postMessage: (message) => {
-        this._view?.webview.postMessage(message);
-      },
-      isReady: () => !!this._view,
+      postMessage: (message) => this._view?.webview.postMessage(message),
+      // A hidden or disposed sidebar gets nothing; it re-reads when shown again.
+      isReady: () => !!this._view?.visible,
     };
     this.controller = new TasksController(host, parser, context);
   }
@@ -67,8 +70,12 @@ export class TasksViewProvider implements vscode.WebviewViewProvider {
     return this.controller.checkAndSendIntegrationState();
   }
 
-  refresh(): Promise<void> {
-    return this.controller.refresh();
+  reread(reason: RereadReason): Promise<void> {
+    return this.controller.reread(reason);
+  }
+
+  refresh(reason?: LoadReason): Promise<void> {
+    return this.controller.refresh({ reason });
   }
 
   resolveWebviewView(
@@ -76,7 +83,7 @@ export class TasksViewProvider implements vscode.WebviewViewProvider {
     _resolveContext: vscode.WebviewViewResolveContext,
     _token: vscode.CancellationToken
   ): void | Thenable<void> {
-    console.log('[Backlog.md] resolveWebviewView called for backlog.kanban');
+    log.info('webview sidebar board resolved');
     this._view = webviewView;
 
     webviewView.webview.options = {
@@ -89,10 +96,18 @@ export class TasksViewProvider implements vscode.WebviewViewProvider {
     webviewView.webview.onDidReceiveMessage(async (message: WebviewMessage) => {
       await this.controller.handleMessage(message);
     });
+    webviewView.onDidDispose(() => {
+      if (this._view === webviewView) this._view = undefined;
+    });
+    // A hidden sidebar's webview is destroyed (no retained context): shown again, it gets it all.
+    webviewView.onDidChangeVisibility(() => {
+      if (webviewView.visible) void this.controller.reread('visible');
+      else this.controller.resetFeed();
+    });
 
     // Load saved view mode / collapse state, then trigger the initial data load
     this.controller.loadPersistedState();
     this.controller.resetFeed();
-    this.controller.refresh();
+    this.controller.refresh({ reason: 'webview' });
   }
 }

@@ -1,24 +1,18 @@
 import * as vscode from 'vscode';
-import {
-  WebviewMessage,
-  ExtensionMessage,
-  DataSourceMode,
-  Task,
-  TaskSource,
-  TaskIdDisplayMode,
-  TasksViewSettings,
-  isReadOnlyTask,
-  getReadOnlyTaskContext,
-} from '../core/types';
+import { WebviewMessage, ExtensionMessage, DataSourceMode, TaskSource } from '../core/types';
 import { BacklogParser } from '../core/BacklogParser';
 import { BacklogWriter } from '../core/BacklogWriter';
-import { TaskDetailProvider } from './TaskDetailProvider';
-import { detectIntegration } from '../core/AgentIntegrationDetector';
-import { BacklogCli } from '../core/BacklogCli';
-import { lastSevenDays } from '../core/recentActivity';
 import { perfLog } from '../core/perfLog';
-import { BoardFeed, type BoardMode } from './BoardFeed';
-import { reorderTasks, updateTaskStatus, type BoardWriteHost } from './boardWrites';
+import { log } from '../core/log';
+import { BOARD_MODES, BoardFeed, type BoardMode, type LoadReason } from './BoardFeed';
+import type { RereadReason } from '../core/rereadTriggers';
+import { reorderTasks, updateTask, updateTaskStatus, type BoardWriteHost } from './boardWrites';
+import { runLifecycle } from './boardLifecycle';
+import { BoardPrefs, tasksViewSettings } from './boardPrefs';
+import { DashboardFeed } from './dashboardStats';
+import { postLoadError } from './loadError';
+import { dismissIntegrationBanner, integrationBannerState } from './integrationBanner';
+import { openTaskFromBoard, selectTaskFromBoard } from './boardNavigation';
 
 export type TasksViewMode =
   | 'kanban'
@@ -49,7 +43,7 @@ export interface TasksHost {
   /** Discriminator so the controller can vary select/open policy per host. */
   readonly kind: 'sidebar' | 'editor';
   /** Post a message to the webview. Safe to call when the host is not ready (no-op). */
-  postMessage(message: ExtensionMessage): void;
+  postMessage(message: ExtensionMessage): Thenable<boolean> | void;
   /** Whether the webview currently exists and can receive messages / be refreshed. */
   isReady(): boolean;
 }
@@ -65,12 +59,8 @@ export interface TasksHost {
  */
 export class TasksController {
   private viewMode: TasksViewMode = 'kanban';
-  private midnightTimer: ReturnType<typeof setTimeout> | undefined;
-  private milestoneGrouping: boolean = false;
   private dataSourceMode: DataSourceMode = 'local-only';
   private dataSourceReason?: string;
-  private collapsedColumns: Set<string> = new Set();
-  private collapsedMilestones: Set<string> = new Set();
   private activeEditedTaskId: string | null = null;
   // Re-posted on each refresh until the webview acknowledges it, so a webview that was
   // hidden or not yet loaded still gets the label from a chip clicked elsewhere.
@@ -78,7 +68,9 @@ export class TasksController {
   private readonly writer = new BacklogWriter();
   private workspaceRoot: string | undefined;
   private onSelectTask?: (taskRef: TaskSelectionRef) => void | Promise<void>;
+  private readonly post = (message: ExtensionMessage) => this.host.postMessage(message);
   private readonly feed = new BoardFeed({
+    host: () => this.host.kind,
     parser: () => this.parser,
     ready: () => this.host.isReady(),
     mode: () => this.viewMode,
@@ -91,21 +83,20 @@ export class TasksController {
     },
   });
 
+  private readonly prefs: BoardPrefs;
+  private readonly dashboard = new DashboardFeed({
+    ready: () => this.host.isReady(),
+    parser: () => this.parser,
+    shown: () => this.viewMode === 'dashboard',
+    post: (message) => this.host.postMessage(message),
+  });
+
   constructor(
     private readonly host: TasksHost,
     private parser: BacklogParser | undefined,
     private readonly context?: vscode.ExtensionContext
-  ) {}
-
-  private getTasksViewSettings(): TasksViewSettings {
-    const configuredMode = vscode.workspace
-      .getConfiguration('backlog')
-      .get<TaskIdDisplayMode>('taskIdDisplay', 'full');
-
-    const taskIdDisplay: TaskIdDisplayMode =
-      configuredMode === 'number' || configuredMode === 'hidden' ? configuredMode : 'full';
-
-    return { taskIdDisplay };
+  ) {
+    this.prefs = new BoardPrefs(context);
   }
 
   setParser(parser: BacklogParser): void {
@@ -116,17 +107,13 @@ export class TasksController {
     this.onSelectTask = handler;
   }
 
-  /**
-   * Update the active edited task ID and notify the webview for highlighting
-   */
+  /** Update the active edited task ID and notify the webview for highlighting */
   setActiveEditedTaskId(taskId: string | null): void {
     this.activeEditedTaskId = taskId;
     this.host.postMessage({ type: 'activeEditedTaskChanged', taskId });
   }
 
-  /**
-   * Set the workspace root path for integration detection
-   */
+  /** Set the workspace root path for integration detection */
   setWorkspaceRoot(root: string): void {
     this.workspaceRoot = root;
   }
@@ -136,20 +123,7 @@ export class TasksController {
    * Called by the host when its webview is (re)created.
    */
   loadPersistedState(): void {
-    if (!this.context) return;
-    // Derive from saved state: check legacy showingDrafts flag for migration
-    const legacyDrafts = this.context.globalState.get<boolean>('backlog.showingDrafts', false);
-    this.viewMode = legacyDrafts
-      ? 'drafts'
-      : this.context.globalState.get<TasksViewMode>('backlog.viewMode', 'kanban');
-    this.milestoneGrouping = this.context.globalState.get('backlog.milestoneGrouping', false);
-    const savedCollapsed = this.context.globalState.get<string[]>('backlog.collapsedColumns', []);
-    this.collapsedColumns = new Set(savedCollapsed);
-    const savedCollapsedMilestones = this.context.globalState.get<string[]>(
-      'backlog.collapsedMilestones',
-      []
-    );
-    this.collapsedMilestones = new Set(savedCollapsedMilestones);
+    this.viewMode = this.prefs.load() ?? this.viewMode;
   }
 
   /**
@@ -158,31 +132,7 @@ export class TasksController {
    */
   async checkAndSendIntegrationState(): Promise<void> {
     if (!this.host.isReady() || !this.workspaceRoot) return;
-
-    // Check if banner was dismissed for this workspace
-    const dismissKey = `backlog.integrationBannerDismissed.${this.workspaceRoot}`;
-    if (this.context?.globalState.get<boolean>(dismissKey, false)) {
-      this.host.postMessage({ type: 'integrationBannerState', show: false, cliAvailable: false });
-      return;
-    }
-
-    try {
-      const status = await detectIntegration(this.workspaceRoot);
-      if (status.hasAnyIntegration) {
-        this.host.postMessage({ type: 'integrationBannerState', show: false, cliAvailable: false });
-        return;
-      }
-
-      const cliResult = await BacklogCli.isAvailable();
-      this.host.postMessage({
-        type: 'integrationBannerState',
-        show: true,
-        cliAvailable: cliResult.available,
-      });
-    } catch (error) {
-      console.error('[Backlog.md] Error checking integration status:', error);
-      this.host.postMessage({ type: 'integrationBannerState', show: false, cliAvailable: false });
-    }
+    this.host.postMessage(await integrationBannerState(this.workspaceRoot, this.context));
   }
 
   /** A new webview: the next board load posts everything. */
@@ -192,9 +142,9 @@ export class TasksController {
 
   /**
    * Refresh the board: `full` posts the whole board (the webview asked), else only what changed.
-   * Uses cross-branch loading when configured.
+   * `reason` names the cause in the load line. Uses cross-branch loading when configured.
    */
-  async refresh(opts: { full?: boolean } = {}): Promise<void> {
+  async refresh(opts: { full?: boolean; reason?: LoadReason } = {}): Promise<void> {
     if (!this.host.isReady()) return;
 
     if (!this.parser) {
@@ -212,11 +162,17 @@ export class TasksController {
       if (this.viewMode === 'docs') return await this.refreshDocuments();
       if (this.viewMode === 'decisions') return await this.refreshDecisions();
     } catch (error) {
-      console.error('[Backlog.md] Error refreshing Tasks view:', error);
-      this.host.postMessage({ type: 'error', message: 'Failed to load tasks' });
+      postLoadError(this.post, this.viewMode, error, { host: this.host.kind });
       return;
     }
     await this.feed.load(opts);
+  }
+
+  /** A re-read with no file event: board modes only, so dashboard, docs and decisions read nothing. */
+  reread(reason: RereadReason): Promise<void> {
+    if (!this.host.isReady() || !this.parser || !BOARD_MODES.includes(this.viewMode))
+      return Promise.resolve();
+    return this.feed.load({ reason });
   }
 
   /** Config, settings and view state, sent before each board load (only changes on a patch load). */
@@ -226,7 +182,7 @@ export class TasksController {
       type: 'configUpdated',
       config: { projectName: config.project_name, labels: config.labels ?? [] },
     });
-    side({ type: 'settingsUpdated', settings: this.getTasksViewSettings() });
+    side({ type: 'settingsUpdated', settings: tasksViewSettings() });
     if (config.check_active_branches) this.dataSourceMode = 'cross-branch';
     const mode = this.viewMode as BoardMode;
     side({ type: 'activeTabChanged', tab: mode });
@@ -235,71 +191,51 @@ export class TasksController {
       type: 'viewModeChanged',
       viewMode: mode === 'drafts' || mode === 'archived' ? 'list' : mode,
     });
-    side({ type: 'columnCollapseChanged', collapsedColumns: Array.from(this.collapsedColumns) });
+    side({
+      type: 'columnCollapseChanged',
+      collapsedColumns: Array.from(this.prefs.collapsedColumns),
+    });
     side({
       type: 'milestoneCollapseChanged',
-      collapsedMilestones: Array.from(this.collapsedMilestones),
+      collapsedMilestones: Array.from(this.prefs.collapsedMilestones),
     });
-    side({ type: 'milestoneGroupingChanged', enabled: this.milestoneGrouping });
+    side({ type: 'milestoneGroupingChanged', enabled: this.prefs.milestoneGrouping });
   }
 
   async handleMessage(message: WebviewMessage): Promise<void> {
     switch (message.type) {
       case 'refresh':
-        await this.refresh({ full: true });
+        await this.refresh({ full: true, reason: 'webview' });
         break;
 
       case 'perfRender':
         perfLog('render', { ms: message.ms, cards: message.cards });
+        log.info('render', { host: this.host.kind, ms: message.ms, cards: message.cards });
         break;
 
-      case 'openTask': {
-        const ref = {
-          taskId: message.taskId,
-          filePath: message.filePath,
-          source: message.source,
-          branch: message.branch,
-        };
-        // From the editor-tab board, open the detail as a tab in the board's own
-        // editor group (and focus it); the sidebar opens it in the default column.
-        const options =
-          this.host.kind === 'editor' ? { viewColumn: vscode.ViewColumn.Active } : undefined;
-        vscode.commands.executeCommand('backlog.openTaskDetail', ref, options);
+      case 'webviewError': {
+        const { message: text, stack, source, messageType } = message;
+        log.error('webview-error', undefined, {
+          host: this.host.kind,
+          source,
+          messageType,
+          message: text,
+          stack,
+        });
         break;
       }
 
-      case 'selectTask': {
-        const taskRef = {
-          taskId: message.taskId,
-          filePath: message.filePath,
-          source: message.source,
-          branch: message.branch,
-        };
-        // From the editor-tab board, a single-click opens/updates the detail as a
-        // tab in the board's own editor group (reusing one detail tab), keeping
-        // focus on the board so quick card-to-card browsing stays fluid.
-        if (this.host.kind === 'editor') {
-          vscode.commands.executeCommand('backlog.openTaskDetail', taskRef, {
-            preserveFocus: true,
-            viewColumn: vscode.ViewColumn.Active,
-          });
-          break;
-        }
-        // Sidebar: drive the Details preview pane...
-        await this.onSelectTask?.(taskRef);
-        // ...and also update the full edit view when a detail panel is already active.
-        if (TaskDetailProvider.hasActivePanel()) {
-          vscode.commands.executeCommand('backlog.openTaskDetail', taskRef, {
-            preserveFocus: true,
-          });
-        }
+      case 'openTask':
+        openTaskFromBoard(this.host.kind, message);
         break;
-      }
 
-      case 'focusTaskPreview': {
+      case 'selectTask':
+        await selectTaskFromBoard(this.host.kind, message, this.onSelectTask);
+        break;
+
+      case 'focusTaskPreview':
         await vscode.commands.executeCommand('backlog.taskPreview.focus');
         break;
-      }
 
       case 'updateTaskStatus': {
         if (!this.parser) break;
@@ -310,54 +246,7 @@ export class TasksController {
 
       case 'updateTask': {
         if (!this.parser) break;
-        const taskId = message.taskId;
-        const task = await this.parser.getTask(taskId);
-        if (!task) {
-          this.host.postMessage({
-            type: 'taskUpdateError',
-            taskId,
-            originalStatus: 'To Do',
-            message: `Task not found: ${taskId}`,
-          });
-          break;
-        }
-        if (isReadOnlyTask(task)) {
-          this.host.postMessage({
-            type: 'taskUpdateError',
-            taskId,
-            originalStatus: task.status,
-            message: `Cannot update task: ${task.id} is read-only from ${getReadOnlyTaskContext(task)}.`,
-          });
-          break;
-        }
-
-        const updates: Partial<Task> = {};
-        if (typeof message.updates.status === 'string') {
-          updates.status = message.updates.status;
-        }
-        if (
-          message.updates.priority === 'high' ||
-          message.updates.priority === 'medium' ||
-          message.updates.priority === 'low' ||
-          message.updates.priority === undefined
-        ) {
-          updates.priority = message.updates.priority;
-        }
-
-        if (Object.keys(updates).length === 0) break;
-
-        try {
-          await this.writer.updateTask(taskId, updates, this.parser);
-          this.host.postMessage({ type: 'taskUpdateSuccess', taskId });
-        } catch (error) {
-          console.error('Error updating task:', error);
-          this.host.postMessage({
-            type: 'taskUpdateError',
-            taskId,
-            originalStatus: task.status,
-            message: 'Failed to update task',
-          });
-        }
+        await updateTask(this.writeHost(), message.taskId, message.updates);
         break;
       }
 
@@ -375,117 +264,21 @@ export class TasksController {
         break;
       }
 
-      case 'archiveTask': {
-        if (!this.parser || !message.taskId) break;
-        const task = await this.parser.getTask(message.taskId);
-        if (task && isReadOnlyTask(task)) {
-          vscode.window.showErrorMessage(
-            `Cannot archive task: ${task.id} is read-only from ${getReadOnlyTaskContext(task)}.`
-          );
-          break;
-        }
-        const confirmation = await vscode.window.showWarningMessage(
-          `Archive task "${task?.title}"?`,
-          { modal: true },
-          'Archive'
-        );
-
-        if (confirmation === 'Archive') {
-          try {
-            await this.writer.archiveTask(message.taskId, this.parser);
-            await this.refresh();
-          } catch (error) {
-            vscode.window.showErrorMessage(`Failed to archive: ${error}`);
-          }
-        }
-        break;
-      }
-
-      case 'completeTask': {
-        if (!this.parser || !message.taskId) break;
-        const completeTarget = await this.parser.getTask(message.taskId);
-        if (completeTarget && isReadOnlyTask(completeTarget)) {
-          vscode.window.showErrorMessage(
-            `Cannot complete task: ${completeTarget.id} is read-only from ${getReadOnlyTaskContext(completeTarget)}.`
-          );
-          break;
-        }
-        const completeConfirmation = await vscode.window.showWarningMessage(
-          `Move task "${completeTarget?.title}" to completed?`,
-          { modal: true },
-          'Complete'
-        );
-
-        if (completeConfirmation === 'Complete') {
-          try {
-            await this.writer.completeTask(message.taskId, this.parser);
-            await this.refresh();
-          } catch (error) {
-            vscode.window.showErrorMessage(`Failed to complete: ${error}`);
-          }
-        }
-        break;
-      }
-
-      case 'promoteDraft': {
-        if (!this.parser || !message.taskId) break;
-        const draft = await this.parser.getTask(message.taskId);
-        if (draft && isReadOnlyTask(draft)) {
-          vscode.window.showErrorMessage(
-            `Cannot promote draft: ${draft.id} is read-only from ${getReadOnlyTaskContext(draft)}.`
-          );
-          break;
-        }
-        try {
-          await this.writer.promoteDraft(message.taskId, this.parser);
-          await this.refresh();
-        } catch (error) {
-          vscode.window.showErrorMessage(`Failed to promote draft: ${error}`);
-        }
-        break;
-      }
-
-      case 'restoreTask': {
-        if (!this.parser || !message.taskId) break;
-        const task = await this.parser.getTask(message.taskId);
-        if (task && isReadOnlyTask(task)) {
-          vscode.window.showErrorMessage(
-            `Cannot restore task: ${task.id} is read-only from ${getReadOnlyTaskContext(task)}.`
-          );
-          break;
-        }
-        try {
-          await this.writer.restoreArchivedTask(message.taskId, this.parser);
-          await this.refresh();
-        } catch (error) {
-          vscode.window.showErrorMessage(`Failed to restore task: ${error}`);
-        }
-        break;
-      }
-
+      case 'archiveTask':
+      case 'completeTask':
+      case 'promoteDraft':
+      case 'restoreTask':
       case 'deleteTask': {
         if (!this.parser || !message.taskId) break;
-        const taskToDelete = await this.parser.getTask(message.taskId);
-        if (taskToDelete && isReadOnlyTask(taskToDelete)) {
-          vscode.window.showErrorMessage(
-            `Cannot delete task: ${taskToDelete.id} is read-only from ${getReadOnlyTaskContext(taskToDelete)}.`
-          );
-          break;
-        }
-        const deleteConfirmation = await vscode.window.showWarningMessage(
-          `Permanently delete task "${taskToDelete?.title}"? This cannot be undone.`,
-          { modal: true },
-          'Delete'
+        await runLifecycle(
+          {
+            parser: this.parser,
+            writer: this.writer,
+            refresh: () => this.refresh({ reason: 'write' }),
+          },
+          message.type,
+          message.taskId
         );
-
-        if (deleteConfirmation === 'Delete') {
-          try {
-            await this.writer.deleteTask(message.taskId, this.parser);
-            await this.refresh();
-          } catch (error) {
-            vscode.window.showErrorMessage(`Failed to delete task: ${error}`);
-          }
-        }
         break;
       }
 
@@ -495,26 +288,23 @@ export class TasksController {
           const completedTasks = await this.parser.getCompletedTasks();
           this.host.postMessage({ type: 'completedTasksUpdated', tasks: completedTasks });
         } catch (error) {
-          console.error('[Backlog.md] Error loading completed tasks:', error);
+          log.error('error load completed tasks', error, { host: this.host.kind });
           this.host.postMessage({ type: 'error', message: 'Failed to load completed tasks' });
         }
         break;
       }
 
-      case 'setViewMode': {
+      case 'setViewMode':
         this.setViewMode(message.mode);
         break;
-      }
 
-      case 'openDocument': {
+      case 'openDocument':
         vscode.commands.executeCommand('backlog.openDocumentDetail', message.documentId);
         break;
-      }
 
-      case 'openDecision': {
+      case 'openDecision':
         vscode.commands.executeCommand('backlog.openDecisionDetail', message.decisionId);
         break;
-      }
 
       case 'createDecision': {
         if (!this.parser) break;
@@ -536,104 +326,43 @@ export class TasksController {
         break;
       }
 
-      case 'labelFilterApplied': {
+      case 'labelFilterApplied':
         if (this.pendingLabel === message.label) this.pendingLabel = null;
         break;
-      }
 
-      case 'requestCreateTask': {
+      case 'requestCreateTask':
         vscode.commands.executeCommand('backlog.createTask');
         break;
-      }
 
-      case 'requestCreateMilestone': {
+      case 'requestCreateMilestone':
         vscode.commands.executeCommand('backlog.createMilestone');
         break;
-      }
 
-      case 'toggleColumnCollapse': {
-        const status = message.status;
-        if (this.collapsedColumns.has(status)) {
-          this.collapsedColumns.delete(status);
-        } else {
-          this.collapsedColumns.add(status);
-        }
-        // Persist to globalState
-        if (this.context) {
-          await this.context.globalState.update(
-            'backlog.collapsedColumns',
-            Array.from(this.collapsedColumns)
-          );
-        }
-        // Notify webview
-        this.host.postMessage({
-          type: 'columnCollapseChanged',
-          collapsedColumns: Array.from(this.collapsedColumns),
-        });
+      case 'toggleColumnCollapse':
+        this.host.postMessage(await this.prefs.toggleColumn(message.status));
         break;
-      }
 
-      case 'toggleMilestoneGrouping': {
-        this.milestoneGrouping = message.enabled;
-        // Persist to globalState
-        if (this.context) {
-          await this.context.globalState.update(
-            'backlog.milestoneGrouping',
-            this.milestoneGrouping
-          );
-        }
-        // Notify webview (for consistency, though UI already updated)
-        this.host.postMessage({
-          type: 'milestoneGroupingChanged',
-          enabled: this.milestoneGrouping,
-        });
+      case 'toggleMilestoneGrouping':
+        this.host.postMessage(await this.prefs.setMilestoneGrouping(message.enabled));
         break;
-      }
 
-      case 'initBacklog': {
-        if (message.mode === 'defaults') {
+      case 'initBacklog':
+        if (message.mode === 'defaults')
           vscode.commands.executeCommand('backlog.init', { defaults: true });
-        } else {
-          vscode.commands.executeCommand('backlog.init');
-        }
+        else vscode.commands.executeCommand('backlog.init');
         break;
-      }
 
-      case 'setupAgentIntegration': {
+      case 'setupAgentIntegration':
         vscode.commands.executeCommand('backlog.setupAgentIntegration');
         break;
-      }
 
-      case 'dismissIntegrationBanner': {
-        if (this.context && this.workspaceRoot) {
-          const dismissKey = `backlog.integrationBannerDismissed.${this.workspaceRoot}`;
-          await this.context.globalState.update(dismissKey, true);
-        }
-        this.host.postMessage({ type: 'integrationBannerState', show: false, cliAvailable: false });
+      case 'dismissIntegrationBanner':
+        this.host.postMessage(await dismissIntegrationBanner(this.workspaceRoot, this.context));
         break;
-      }
 
-      case 'toggleMilestoneCollapse': {
-        const milestone = message.milestone;
-        if (this.collapsedMilestones.has(milestone)) {
-          this.collapsedMilestones.delete(milestone);
-        } else {
-          this.collapsedMilestones.add(milestone);
-        }
-        // Persist to globalState
-        if (this.context) {
-          await this.context.globalState.update(
-            'backlog.collapsedMilestones',
-            Array.from(this.collapsedMilestones)
-          );
-        }
-        // Notify webview
-        this.host.postMessage({
-          type: 'milestoneCollapseChanged',
-          collapsedMilestones: Array.from(this.collapsedMilestones),
-        });
+      case 'toggleMilestoneCollapse':
+        this.host.postMessage(await this.prefs.toggleMilestone(message.milestone));
         break;
-      }
     }
   }
 
@@ -647,18 +376,14 @@ export class TasksController {
     };
   }
 
-  /**
-   * Set the data source mode and notify the webview
-   */
+  /** Set the data source mode and notify the webview */
   setDataSourceMode(mode: DataSourceMode, reason?: string): void {
     this.dataSourceMode = mode;
     this.dataSourceReason = reason;
     this.host.postMessage({ type: 'dataSourceChanged', mode, reason });
   }
 
-  /**
-   * Get the current data source mode
-   */
+  /** Get the current data source mode */
   getDataSourceMode(): DataSourceMode {
     return this.dataSourceMode;
   }
@@ -672,66 +397,39 @@ export class TasksController {
     this.viewMode = mode;
 
     const isDrafts = mode === 'drafts';
-    const isArchived = mode === 'archived';
-    const isDashboard = mode === 'dashboard';
-    const isDocs = mode === 'docs';
-    const isDecisions = mode === 'decisions';
+    const isTaskMode = mode !== 'dashboard' && mode !== 'docs' && mode !== 'decisions';
+    this.prefs.saveViewMode(mode);
 
-    if (this.context) {
-      this.context.globalState.update('backlog.viewMode', mode);
-      this.context.globalState.update('backlog.showingDrafts', isDrafts);
-    }
-
-    // Send unified tab message
+    // Send unified tab message, and the legacy messages for backward compatibility
     this.host.postMessage({ type: 'activeTabChanged', tab: mode });
-    // Backward compatibility: also send legacy messages
     this.host.postMessage({ type: 'draftsModeChanged', enabled: isDrafts });
-    if (!isDashboard && !isDocs && !isDecisions) {
+    if (isTaskMode) {
       this.host.postMessage({
         type: 'viewModeChanged',
-        viewMode: isDrafts || isArchived ? 'list' : mode,
+        viewMode: isDrafts || mode === 'archived' ? 'list' : mode,
       });
     }
 
-    // Refresh dashboard stats when switching to dashboard
-    if (isDashboard) {
-      this.refreshDashboard();
-      return;
-    }
-
-    // Refresh docs/decisions when switching to those tabs
-    if (isDocs) {
-      this.refreshDocuments();
-      return;
-    }
-    if (isDecisions) {
-      this.refreshDecisions();
-      return;
-    }
-
+    if (mode === 'dashboard') void this.refreshDashboard();
+    else if (mode === 'docs') void this.refreshDocuments();
+    else if (mode === 'decisions') void this.refreshDecisions();
     // Every task mode loads: the payload differs (kanban cards carry no description)
-    this.refresh();
+    else void this.refresh({ reason: 'mode' });
   }
 
-  /**
-   * Set the filter in the list view from external command
-   */
+  /** Set the filter in the list view from external command */
   setFilter(filter: string): void {
     this.host.postMessage({ type: 'setFilter', filter });
   }
 
-  /**
-   * Add a label to the board's label filter; tabs other than kanban and list switch to list
-   */
+  /** Add a label to the board's label filter; tabs other than kanban and list switch to list */
   filterByLabel(label: string): void {
     if (this.viewMode !== 'kanban' && this.viewMode !== 'list') this.setViewMode('list');
     this.pendingLabel = label;
     this.host.postMessage({ type: 'setLabelFilter', label });
   }
 
-  /**
-   * Refresh documents list and send to webview
-   */
+  /** Refresh documents list and send to webview */
   async refreshDocuments(): Promise<void> {
     if (!this.host.isReady() || !this.parser) return;
 
@@ -740,14 +438,11 @@ export class TasksController {
       this.host.postMessage({ type: 'activeTabChanged', tab: 'docs' });
       this.host.postMessage({ type: 'documentsUpdated', documents });
     } catch (error) {
-      console.error('[Backlog.md] Error refreshing documents:', error);
-      this.host.postMessage({ type: 'error', message: 'Failed to load documents' });
+      postLoadError(this.post, 'documents', error, { host: this.host.kind });
     }
   }
 
-  /**
-   * Refresh decisions list and send to webview
-   */
+  /** Refresh decisions list and send to webview */
   async refreshDecisions(): Promise<void> {
     if (!this.host.isReady() || !this.parser) return;
 
@@ -756,111 +451,12 @@ export class TasksController {
       this.host.postMessage({ type: 'activeTabChanged', tab: 'decisions' });
       this.host.postMessage({ type: 'decisionsUpdated', decisions });
     } catch (error) {
-      console.error('[Backlog.md] Error refreshing decisions:', error);
-      this.host.postMessage({ type: 'error', message: 'Failed to load decisions' });
+      postLoadError(this.post, 'decisions', error, { host: this.host.kind });
     }
   }
 
-  /**
-   * Refresh dashboard statistics and send to webview
-   */
-  async refreshDashboard(): Promise<void> {
-    if (!this.host.isReady() || !this.parser) return;
-
-    try {
-      const [tasks, completedTasks, statuses] = await Promise.all([
-        this.parser.getTasks(),
-        this.parser.getCompletedTasks(),
-        this.parser.getStatuses(),
-      ]);
-      const stats = {
-        ...this.computeStatistics(tasks, completedTasks.length, statuses),
-        last7Days: lastSevenDays([...tasks, ...completedTasks], statuses.at(-1) ?? 'Done'),
-      };
-      this.host.postMessage({ type: 'statsUpdated', stats });
-      this.scheduleMidnightRefresh();
-    } catch (error) {
-      console.error('[Backlog.md] Error refreshing dashboard stats:', error);
-      this.host.postMessage({ type: 'error', message: 'Failed to load statistics' });
-    }
-  }
-
-  /** Moves the last-7-days window at local midnight while the dashboard stays open. */
-  private scheduleMidnightRefresh(): void {
-    clearTimeout(this.midnightTimer);
-    const now = new Date();
-    const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-    this.midnightTimer = setTimeout(() => {
-      if (this.viewMode === 'dashboard') void this.refreshDashboard();
-    }, midnight.getTime() - now.getTime());
-  }
-
-  /**
-   * Compute statistics from tasks.
-   * The statuses array comes from the backlog config. The last status in the list
-   * is treated as the "done" status for milestone completion tracking.
-   */
-  private computeStatistics(
-    tasks: Task[],
-    completedCount: number = 0,
-    statuses: string[] = ['To Do', 'In Progress', 'Done']
-  ): {
-    totalTasks: number;
-    completedCount: number;
-    byStatus: Record<string, number>;
-    byPriority: Record<string, number>;
-    milestones: Array<{ name: string; total: number; done: number }>;
-  } {
-    // Build byStatus dynamically: start with all config statuses (preserving order)
-    const byStatus: Record<string, number> = {};
-    for (const status of statuses) {
-      byStatus[status] = 0;
-    }
-
-    const byPriority: Record<string, number> = {
-      high: 0,
-      medium: 0,
-      low: 0,
-      none: 0,
-    };
-
-    // The last configured status is treated as the "done" status
-    const doneStatus = statuses.length > 0 ? statuses[statuses.length - 1] : 'Done';
-
-    const milestoneMap = new Map<string, { total: number; done: number }>();
-
-    for (const task of tasks) {
-      byStatus[task.status] = (byStatus[task.status] || 0) + 1;
-
-      const priority = task.priority || 'none';
-      byPriority[priority] = (byPriority[priority] || 0) + 1;
-
-      if (task.milestone) {
-        if (!milestoneMap.has(task.milestone)) {
-          milestoneMap.set(task.milestone, { total: 0, done: 0 });
-        }
-        const m = milestoneMap.get(task.milestone)!;
-        m.total++;
-        if (task.status === doneStatus) {
-          m.done++;
-        }
-      }
-    }
-
-    const milestones = Array.from(milestoneMap.entries())
-      .map(([name, data]) => ({ name, ...data }))
-      .sort((a, b) => {
-        const aPct = a.total > 0 ? a.done / a.total : 0;
-        const bPct = b.total > 0 ? b.done / b.total : 0;
-        return aPct - bPct;
-      });
-
-    return {
-      totalTasks: tasks.length,
-      completedCount,
-      byStatus,
-      byPriority,
-      milestones,
-    };
+  /** Refresh dashboard statistics and send to webview */
+  refreshDashboard(): Promise<void> {
+    return this.dashboard.refresh();
   }
 }

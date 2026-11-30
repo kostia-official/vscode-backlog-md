@@ -26,6 +26,7 @@ describe('TasksPanelProvider serializer', () => {
       reveal: vi.fn(),
       dispose: vi.fn(),
       onDidDispose: vi.fn(() => ({ dispose: vi.fn() })),
+      onDidChangeViewState: vi.fn(() => ({ dispose: vi.fn() })),
     } as unknown as vscode.WebviewPanel;
   }
 

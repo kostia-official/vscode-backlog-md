@@ -188,7 +188,8 @@
         break;
 
       case 'error':
-        console.error('[Tasks]', message.message);
+        console.error('[Tasks]', message.message, message.detail ?? '');
+        showToast(message.detail ? `${message.message}: ${message.detail}` : (message.message as string));
         break;
     }
   });

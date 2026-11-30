@@ -406,26 +406,23 @@ export interface ExtensionContext {
 export function createMockExtensionContext(
   overrides?: Partial<ExtensionContext>
 ): ExtensionContext {
-  const storage = new Map<string, unknown>();
+  const memento = () => {
+    const storage = new Map<string, unknown>();
+    return {
+      get: <T>(key: string, defaultValue?: T) => (storage.get(key) as T) ?? defaultValue,
+      update: async (key: string, value: unknown) => {
+        storage.set(key, value);
+      },
+      keys: () => [...storage.keys()],
+    };
+  };
 
   return {
     subscriptions: [],
     extensionUri: { fsPath: '/test/extension' },
     extensionPath: '/test/extension',
-    globalState: {
-      get: <T>(key: string, defaultValue?: T) => (storage.get(key) as T) ?? defaultValue,
-      update: async (key: string, value: unknown) => {
-        storage.set(key, value);
-      },
-      keys: () => [...storage.keys()],
-    },
-    workspaceState: {
-      get: <T>(key: string, defaultValue?: T) => (storage.get(key) as T) ?? defaultValue,
-      update: async (key: string, value: unknown) => {
-        storage.set(key, value);
-      },
-      keys: () => [...storage.keys()],
-    },
+    globalState: memento(),
+    workspaceState: memento(),
     globalStorageUri: { fsPath: '/test/global-storage' },
     storageUri: { fsPath: '/test/storage' },
     logUri: { fsPath: '/test/logs' },
