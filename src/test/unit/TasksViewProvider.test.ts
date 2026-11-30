@@ -137,13 +137,13 @@ describe('TasksViewProvider', () => {
       );
     });
 
-    it('should persist viewMode to globalState', () => {
+    it('should persist viewMode to workspaceState', () => {
       const provider = new TasksViewProvider(extensionUri, mockParser, mockContext);
       resolveView(provider);
 
       provider.setViewMode('list');
 
-      expect(mockContext.globalState.get('backlog.viewMode')).toBe('list');
+      expect(mockContext.workspaceState.get('backlog.viewMode')).toBe('list');
     });
   });
 
@@ -263,13 +263,13 @@ describe('TasksViewProvider', () => {
       });
     });
 
-    it('should persist archived mode to globalState', () => {
+    it('should persist archived mode to workspaceState', () => {
       const provider = new TasksViewProvider(extensionUri, mockParser, mockContext);
       resolveView(provider);
 
       provider.setViewMode('archived');
 
-      expect(mockContext.globalState.get('backlog.viewMode')).toBe('archived');
+      expect(mockContext.workspaceState.get('backlog.viewMode')).toBe('archived');
     });
   });
 
@@ -395,7 +395,7 @@ describe('TasksViewProvider', () => {
         type: 'activeTabChanged',
         tab: 'archived',
       });
-      expect(mockContext.globalState.get('backlog.viewMode')).toBe('archived');
+      expect(mockContext.workspaceState.get('backlog.viewMode')).toBe('archived');
     });
   });
 
@@ -671,13 +671,13 @@ describe('TasksViewProvider', () => {
       );
     });
 
-    it('should persist dashboard mode to globalState', () => {
+    it('should persist dashboard mode to workspaceState', () => {
       const provider = new TasksViewProvider(extensionUri, mockParser, mockContext);
       resolveView(provider);
 
       provider.setViewMode('dashboard');
 
-      expect(mockContext.globalState.get('backlog.viewMode')).toBe('dashboard');
+      expect(mockContext.workspaceState.get('backlog.viewMode')).toBe('dashboard');
     });
 
     it('should refresh dashboard stats when switching to dashboard', async () => {
