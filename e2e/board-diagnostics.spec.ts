@@ -1,21 +1,9 @@
 /**
  * Board diagnostics in the webview: errors are posted to the extension as `webviewError`,
- * a load error shows a toast, and `requestBoardDump` is answered with the board it holds.
+ * and a load error shows a toast.
  */
 import { test, expect, type Page } from '@playwright/test';
 import { installVsCodeMock, postMessageToWebview, getPostedMessages } from './fixtures/vscode-mock';
-
-const card = (id: string, status: string) => ({
-  id,
-  title: id,
-  status,
-  labels: [],
-  assignee: [],
-  dependencies: [],
-  acceptanceCriteria: [],
-  definitionOfDone: [],
-  filePath: `/test/tasks/${id}.md`,
-});
 
 async function open(page: Page) {
   await installVsCodeMock(page);
@@ -72,18 +60,4 @@ test('A load that throws', async ({ page }) => {
   await expect(page.getByRole('alert')).toContainText(
     'Failed to load tasks: config.yml: bad indentation'
   );
-});
-
-test('requestBoardDump is answered with columns and cards', async ({ page }) => {
-  await open(page);
-  await postMessageToWebview(page, {
-    type: 'tasksUpdated',
-    tasks: [card('TASK-1', 'To Do'), card('TASK-2', 'Done'), card('TASK-3', 'Backlog')],
-  });
-  await expect(page.locator('[data-testid="task-TASK-1"]')).toBeVisible();
-  await postMessageToWebview(page, { type: 'requestBoardDump' });
-  await expect.poll(() => posted(page, 'boardDump')).toHaveLength(1);
-  const [dump] = await posted(page, 'boardDump');
-  expect(dump.columns).toEqual(['To Do', 'Done']);
-  expect(dump.cards).toEqual({ 'To Do': ['TASK-1'], Done: ['TASK-2'], Backlog: ['TASK-3'] });
 });

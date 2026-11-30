@@ -4,7 +4,6 @@ import { BacklogParser } from '../core/BacklogParser';
 import { BacklogWriter } from '../core/BacklogWriter';
 import { perfLog } from '../core/perfLog';
 import { log } from '../core/log';
-import type { HostDump } from '../core/boardDump';
 import { BOARD_MODES, BoardFeed, type BoardMode, type LoadReason } from './BoardFeed';
 import type { RereadReason } from '../core/rereadTriggers';
 import { reorderTasks, updateTask, updateTaskStatus, type BoardWriteHost } from './boardWrites';
@@ -70,7 +69,6 @@ export class TasksController {
   private workspaceRoot: string | undefined;
   private onSelectTask?: (taskRef: TaskSelectionRef) => void | Promise<void>;
   private readonly post = (message: ExtensionMessage) => this.host.postMessage(message);
-  private readonly dumpReplies = new Set<(webview: HostDump['webview']) => void>();
   private readonly feed = new BoardFeed({
     host: () => this.host.kind,
     parser: () => this.parser,
@@ -213,11 +211,6 @@ export class TasksController {
       case 'perfRender':
         perfLog('render', { ms: message.ms, cards: message.cards });
         log.info('render', { host: this.host.kind, ms: message.ms, cards: message.cards });
-        break;
-
-      case 'boardDump':
-        for (const reply of this.dumpReplies)
-          reply({ columns: message.columns, cards: message.cards });
         break;
 
       case 'webviewError': {
@@ -460,29 +453,6 @@ export class TasksController {
     } catch (error) {
       postLoadError(this.post, 'decisions', error, { host: this.host.kind });
     }
-  }
-
-  /** What this host's feed last posted, and what its webview holds; no reply within 2 s is none. */
-  async dump(timeoutMs = 2000): Promise<HostDump> {
-    const dump: HostDump = {
-      kind: this.host.kind,
-      mode: this.viewMode,
-      crossBranch: this.dataSourceMode === 'cross-branch',
-      lastLoad: this.feed.lastLoadAt,
-      extension: this.feed.snapshot(),
-    };
-    if (!this.host.isReady()) return dump;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let done: ((webview: HostDump['webview']) => void) | undefined;
-    dump.webview = await new Promise<HostDump['webview']>((resolve) => {
-      this.dumpReplies.add(resolve);
-      done = resolve;
-      timer = setTimeout(() => resolve(undefined), timeoutMs);
-      this.host.postMessage({ type: 'requestBoardDump' });
-    });
-    clearTimeout(timer);
-    this.dumpReplies.delete(done!);
-    return dump;
   }
 
   /** Refresh dashboard statistics and send to webview */

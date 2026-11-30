@@ -4,7 +4,6 @@ import { BacklogParser } from '../core/BacklogParser';
 import { TasksController, TasksHost } from './TasksController';
 import { getTasksWebviewHtml } from './tasksWebviewHtml';
 import type { LoadReason } from './BoardFeed';
-import type { HostDump } from '../core/boardDump';
 import type { RereadReason } from '../core/rereadTriggers';
 
 /**
@@ -67,11 +66,6 @@ export class TasksPanelProvider {
 
   checkAndSendIntegrationState(): Promise<void> {
     return this.controller?.checkAndSendIntegrationState() ?? Promise.resolve();
-  }
-
-  /** The dump of the open panel; none while no panel is open. */
-  dump(): Promise<HostDump | undefined> {
-    return this.controller?.dump() ?? Promise.resolve(undefined);
   }
 
   reread(reason: RereadReason): Promise<void> {

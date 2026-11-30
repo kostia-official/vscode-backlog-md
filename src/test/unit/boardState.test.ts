@@ -4,7 +4,6 @@ import { compareDoneNewestFirst } from '../../core/ordinalUtils';
 import {
   applyFull,
   applyPatch,
-  boardColumns,
   clearPending,
   confirmPending,
   initialBoard,
@@ -140,12 +139,5 @@ describe('boardState', () => {
     expect(s.doneShown).toBe(52);
     s = applyFull(s, visibleTasks(s));
     expect(s.doneShown).toBe(52);
-  });
-
-  it('boardColumns counts a pending drop in its target column', () => {
-    const s = setPending(board([card('A', 'Backlog'), card('B', 'Backlog')]), [
-      { taskId: 'A', status: 'In Progress' },
-    ]);
-    expect(boardColumns(s)).toEqual({ Backlog: ['B'], 'In Progress': ['A'] });
   });
 });

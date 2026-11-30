@@ -373,14 +373,6 @@ describe('BoardFeed load line', () => {
     });
   });
 
-  it('snapshot gives the posted card ids by status', async () => {
-    const t = setup([task(1), task(2), task(3)]);
-    expect(t.feed.snapshot()).toEqual({});
-    await t.feed.load({ reason: 'webview' });
-    expect(t.feed.snapshot()).toEqual({ Backlog: ['T-1', 'T-2'], Done: ['T-3'] });
-    expect(t.feed.lastLoadAt).toBeTypeOf('number');
-  });
-
   describe('re-read and lost messages', () => {
     const rereadWarnings = (log: ReturnType<typeof fakeLog>) => log.find('reread', 'warn');
     const moved = () => [task(1, { status: 'In Progress' }), task(2), task(3)];
@@ -453,6 +445,7 @@ describe('BoardFeed load line', () => {
     it('A post result for a webview replaced since is ignored', async () => {
       const log = fakeLog();
       let answer!: (delivered: boolean) => void;
+      const updates: ExtensionMessage[] = [];
       const t = setup([task(1)]);
       const feed = new BoardFeed({
         host: () => 'sidebar',
@@ -461,7 +454,7 @@ describe('BoardFeed load line', () => {
         mode: () => 'kanban',
         crossBranch: () => false,
         post: (m) =>
-          m.type === 'tasksUpdated' && !answer
+          m.type === 'tasksUpdated' && updates.push(m) === 1
             ? new Promise<boolean>((r) => (answer = r))
             : Promise.resolve(true),
         before: async () => {},
@@ -473,7 +466,8 @@ describe('BoardFeed load line', () => {
       answer(false);
       await new Promise((r) => setTimeout(r));
       expect(log.find('load message not delivered')).toEqual([]);
-      expect(feed.snapshot()).toEqual({ Backlog: ['T-1'] });
+      await feed.load({ reason: 'timer' });
+      expect(updates).toHaveLength(2);
     });
 
     it('Statuses the webview did not get', async () => {
@@ -481,7 +475,7 @@ describe('BoardFeed load line', () => {
       const t = setup([task(1)], 'kanban', (m) => !(m.type === 'statusesUpdated' && lose));
       await t.feed.load({ reason: 'webview' });
       lose = false;
-      await vi.waitFor(() => expect(t.feed.snapshot()).toEqual({}));
+      await new Promise((r) => setTimeout(r));
       await t.feed.load({ reason: 'timer' });
       expect(t.of('statusesUpdated')).toHaveLength(2);
     });

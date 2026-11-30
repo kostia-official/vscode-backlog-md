@@ -3,7 +3,6 @@ import type { ExtensionMessage, Task } from '../core/types';
 import { buildBoardTasks, diffBoard } from '../core/boardPayload';
 import { perfEnabled, perfLog } from '../core/perfLog';
 import { log } from '../core/log';
-import { byStatus } from '../core/boardDump';
 import { postLoadError } from './loadError';
 import type { TasksViewMode } from './TasksController';
 
@@ -11,7 +10,7 @@ export type BoardMode = 'kanban' | 'list' | 'drafts' | 'archived';
 export const BOARD_MODES: readonly TasksViewMode[] = ['kanban', 'list', 'drafts', 'archived'];
 
 /** The tasks a board mode shows. */
-export function loadBoardTasks(
+function loadBoardTasks(
   parser: BacklogParser,
   mode: BoardMode,
   crossBranch: boolean
@@ -70,8 +69,6 @@ export class BoardFeed {
   private waiters: Array<() => void> = [];
   private reasons = new Set<LoadReason>();
   private generation = 0;
-  /** When the last load finished, for the dump. */
-  lastLoadAt: number | undefined;
 
   constructor(private readonly deps: BoardFeedDeps) {}
 
@@ -89,15 +86,6 @@ export class BoardFeed {
   noteWrite(): Promise<void> {
     this.writeSeq++;
     return this.load({ reason: 'write' });
-  }
-
-  /** The ids of the cards last posted, by status. */
-  snapshot(): Record<string, string[]> {
-    return byStatus(
-      [...this.lastPosted.values()].map(
-        (json) => JSON.parse(json) as { id: string; status: string }
-      )
-    );
   }
 
   /** A new webview: the next load posts the whole board and every side message. */
@@ -227,7 +215,6 @@ export class BoardFeed {
     cards: ReturnType<typeof buildBoardTasks>,
     statuses: string[]
   ): void {
-    this.lastLoadAt = Date.now();
     const counts = new Map<string, number>(statuses.map((s) => [s, 0]));
     for (const card of cards) counts.set(card.status, (counts.get(card.status) ?? 0) + 1);
     log.info('load', {

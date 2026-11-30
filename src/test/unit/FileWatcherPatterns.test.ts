@@ -75,7 +75,6 @@ describe('FileWatcher log', () => {
         { base: '/p/board', glob: '**/*.md' },
         { base: '/p', glob: 'tasks-management/*-*/task.md' },
       ]);
-      expect(watcher.patterns()).toEqual(lines);
       watcher.dispose();
     } finally {
       initLog(undefined);

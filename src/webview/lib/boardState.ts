@@ -50,13 +50,6 @@ export function visibleTasks(state: BoardState): BoardTask[] {
   return [...state.byKey.values()].map((t) => show(t, state.pending));
 }
 
-/** The ids of the shown cards by status, pending drops applied: what the board holds. */
-export function boardColumns(state: BoardState): Record<string, string[]> {
-  const columns: Record<string, string[]> = {};
-  for (const t of visibleTasks(state)) (columns[t.status] ??= []).push(t.id);
-  return columns;
-}
-
 /**
  * The next state: drops pending entries that server data now matches, and adds one shown
  * Done card per card that turned Done on screen, so the new top card hides no shown card.

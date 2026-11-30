@@ -11,11 +11,6 @@ export interface WatcherTargets {
   fileChanged(uri: vscode.Uri): void;
 }
 
-export interface WatcherWiring extends vscode.Disposable {
-  /** When the last batch was handled (ms since the epoch); undefined before the first. */
-  lastBatchAt(): number | undefined;
-}
-
 /**
  * File events within 300 ms of each other become one batch, with one `watch` line; a file
  * reported by its link path and its real path counts once. Disposing drops a batch not yet handled.
@@ -23,11 +18,9 @@ export interface WatcherWiring extends vscode.Disposable {
 export function wireWatcher(
   watcher: { onDidChange: vscode.Event<vscode.Uri> },
   targets: WatcherTargets
-): WatcherWiring {
-  let lastBatchAt: number | undefined;
+): vscode.Disposable {
   const onBatch = createDebouncedHandler(
     (uris: vscode.Uri[]) => {
-      lastBatchAt = Date.now();
       log.info('watch batch', { count: uris.length, paths: uris.slice(0, 5).map((u) => u.fsPath) });
       targets.refreshBoards('watcher');
       targets.refreshPreview();
@@ -38,7 +31,6 @@ export function wireWatcher(
   );
   const listener = watcher.onDidChange(onBatch);
   return {
-    lastBatchAt: () => lastBatchAt,
     dispose: () => {
       listener.dispose();
       onBatch.cancel();

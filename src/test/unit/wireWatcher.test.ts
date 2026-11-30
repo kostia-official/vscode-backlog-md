@@ -15,8 +15,7 @@ describe('wireWatcher log', () => {
     const log = fakeLog();
     const emitter = new vscode.EventEmitter<vscode.Uri>();
     const targets = { refreshBoards: vi.fn(), refreshPreview: vi.fn(), fileChanged: vi.fn() };
-    const wiring = wireWatcher({ onDidChange: emitter.event }, targets);
-    expect(wiring.lastBatchAt()).toBeUndefined();
+    wireWatcher({ onDidChange: emitter.event }, targets);
     emitter.fire(vscode.Uri.file('/b/tasks/t-1.md'));
     emitter.fire(vscode.Uri.file('/b/tasks/t-2.md'));
     vi.advanceTimersByTime(300);
@@ -27,7 +26,6 @@ describe('wireWatcher log', () => {
       paths: ['/b/tasks/t-1.md', '/b/tasks/t-2.md'],
     });
     expect(targets.refreshBoards).toHaveBeenCalledWith('watcher');
-    expect(wiring.lastBatchAt()).toBeTypeOf('number');
   });
 
   it('names only the first 5 paths of a batch', () => {

@@ -222,8 +222,6 @@ export type WebviewMessage =
       source: 'error' | 'unhandledrejection' | 'message-handler';
       messageType?: string;
     }
-  /** The answer to `requestBoardDump`: the board's columns and the card ids in each status. */
-  | { type: 'boardDump'; columns: string[]; cards: Record<string, string[]> }
   | {
       type: 'selectTask';
       taskId: string;
@@ -312,7 +310,6 @@ export type ExtensionMessage =
   | { type: 'noBacklogFolder' }
   /** `detail` is the error text, shown to the user. */
   | { type: 'error'; message: string; detail?: string }
-  | { type: 'requestBoardDump' }
   | { type: 'dataSourceChanged'; mode: DataSourceMode; reason?: string }
   | { type: 'columnCollapseChanged'; collapsedColumns: string[] }
   | { type: 'milestoneGroupingChanged'; enabled: boolean }
