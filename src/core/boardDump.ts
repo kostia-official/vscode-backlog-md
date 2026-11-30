@@ -5,10 +5,19 @@ export type Columns = Record<string, string[]>;
 export interface HostDump {
   kind: 'sidebar' | 'editor';
   mode: string;
+  crossBranch: boolean;
   lastLoad?: number;
   extension: Columns;
   webview?: { columns: string[]; cards: Columns };
 }
+
+/** A host with the tasks of its mode as the live parser caches them and as a fresh read finds them. */
+export interface HostSides extends HostDump {
+  parser: Columns;
+  disk: Columns;
+}
+
+const BOARD_MODES = ['kanban', 'list', 'drafts', 'archived'];
 
 export interface BoardDumpInput {
   root: string;
@@ -16,9 +25,7 @@ export interface BoardDumpInput {
   statuses: string[];
   patterns: Array<{ base: string; glob: string }>;
   lastWatch?: number;
-  hosts: HostDump[];
-  parserCached: Array<{ id: string; status: string }>;
-  disk: Array<{ id: string; status: string }>;
+  hosts: HostSides[];
   unparsedFiles: string[];
 }
 
@@ -44,9 +51,7 @@ export function formatBoardDump(input: BoardDumpInput): string[] {
     `dump last watcher batch ${time(input.lastWatch)}`,
   ];
   if (input.hosts.length === 0) lines.push('dump no open board host');
-  const parser = byStatus(input.parserCached);
-  const disk = byStatus(input.disk);
-  for (const host of input.hosts) lines.push(...hostLines(host, input.statuses, parser, disk));
+  for (const host of input.hosts) lines.push(...hostLines(host, input.statuses));
   lines.push(
     input.unparsedFiles.length
       ? `dump files with no task: ${input.unparsedFiles.join(', ')}`
@@ -55,7 +60,15 @@ export function formatBoardDump(input: BoardDumpInput): string[] {
   return lines;
 }
 
-function hostLines(host: HostDump, statuses: string[], parser: Columns, disk: Columns): string[] {
+/** Why the ids of this host are not compared across sides, if they are not. */
+function noCompare(host: HostDump): string | undefined {
+  if (!BOARD_MODES.includes(host.mode))
+    return `the view shows ${host.mode}, so the extension side is the last board load`;
+  if (host.crossBranch) return 'cross-branch cards from other branches are on no local side';
+}
+
+function hostLines(host: HostSides, statuses: string[]): string[] {
+  const { parser, disk } = host;
   const sides: Array<[string, Columns | undefined]> = [
     ['extension', host.extension],
     ['webview', host.webview?.cards],
@@ -75,7 +88,12 @@ function hostLines(host: HostDump, statuses: string[], parser: Columns, disk: Co
       if (on.length < answered.length) drift.push(`${id} in ${status} on ${on.join(', ')}`);
     }
   }
-  lines.push(`dump   on some sides only: ${drift.length ? drift.join('; ') : 'none'}`);
+  const skip = noCompare(host);
+  lines.push(
+    skip
+      ? `dump   on some sides only: not compared, ${skip}`
+      : `dump   on some sides only: ${drift.length ? drift.join('; ') : 'none'}`
+  );
   if (host.webview) {
     const shown = new Set(host.webview.columns);
     const hidden = Object.entries(host.webview.cards).filter(([status]) => !shown.has(status));

@@ -69,7 +69,7 @@ export class TasksController {
   private workspaceRoot: string | undefined;
   private onSelectTask?: (taskRef: TaskSelectionRef) => void | Promise<void>;
   private readonly post = (message: ExtensionMessage) => this.host.postMessage(message);
-  private dumpReply?: (webview: HostDump['webview']) => void;
+  private readonly dumpReplies = new Set<(webview: HostDump['webview']) => void>();
   private readonly feed = new BoardFeed({
     host: () => this.host.kind,
     parser: () => this.parser,
@@ -208,7 +208,8 @@ export class TasksController {
         break;
 
       case 'boardDump':
-        this.dumpReply?.({ columns: message.columns, cards: message.cards });
+        for (const reply of this.dumpReplies)
+          reply({ columns: message.columns, cards: message.cards });
         break;
 
       case 'webviewError': {
@@ -458,18 +459,21 @@ export class TasksController {
     const dump: HostDump = {
       kind: this.host.kind,
       mode: this.viewMode,
+      crossBranch: this.dataSourceMode === 'cross-branch',
       lastLoad: this.feed.lastLoadAt,
       extension: this.feed.snapshot(),
     };
     if (!this.host.isReady()) return dump;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let done: ((webview: HostDump['webview']) => void) | undefined;
     dump.webview = await new Promise<HostDump['webview']>((resolve) => {
-      this.dumpReply = resolve;
+      this.dumpReplies.add(resolve);
+      done = resolve;
       timer = setTimeout(() => resolve(undefined), timeoutMs);
       this.host.postMessage({ type: 'requestBoardDump' });
     });
     clearTimeout(timer);
-    this.dumpReply = undefined;
+    this.dumpReplies.delete(done!);
     return dump;
   }
 

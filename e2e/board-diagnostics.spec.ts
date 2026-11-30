@@ -69,7 +69,9 @@ test('A load that throws', async ({ page }) => {
     message: 'Failed to load tasks',
     detail: 'config.yml: bad indentation',
   });
-  await expect(page.getByRole('alert')).toContainText('config.yml: bad indentation');
+  await expect(page.getByRole('alert')).toContainText(
+    'Failed to load tasks: config.yml: bad indentation'
+  );
 });
 
 test('requestBoardDump is answered with columns and cards', async ({ page }) => {

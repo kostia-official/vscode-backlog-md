@@ -26,13 +26,20 @@ function board() {
     root: () => ({ backlogPath, projectRoot: root }),
     parser: () => parser,
     hosts: [
-      { dump: async () => ({ kind: 'sidebar' as const, mode: 'kanban', extension: {} }) },
+      {
+        dump: async () => ({
+          kind: 'sidebar' as const,
+          mode: 'kanban',
+          crossBranch: false,
+          extension: {},
+        }),
+      },
       { dump: async () => undefined },
     ],
     patterns: () => [],
     lastWatch: () => undefined,
   };
-  return { parser, deps };
+  return { parser, deps, file: path.join(tasks, 'task-1 - one.md') };
 }
 
 describe('dumpBoardState', () => {
@@ -42,17 +49,33 @@ describe('dumpBoardState', () => {
   });
 
   it('The live cache is kept', async () => {
-    fakeLog();
+    const log = fakeLog();
     const t = board();
     const [before] = await t.parser.getTasks();
+    fs.writeFileSync(t.file, '---\nid: TASK-1\ntitle: One\nstatus: Done\n---\n');
+    fs.utimesSync(t.file, new Date(), new Date(Date.now() + 5000));
     await dumpBoardState(t.deps);
-    const [after] = await t.parser.getTasks();
-    expect(after).toBe(before);
+    expect(t.parser.cachedTasks()).toEqual([before]);
+    expect(t.parser.cachedTasks()[0]).toBe(before);
+    expect(log.find('dump   To Do:')[0].line).toBe(
+      'dump   To Do: extension=0 webview=no reply parser=1 disk=0'
+    );
+  });
+
+  it('A failed host dump is logged and the rest still prints', async () => {
+    const log = fakeLog();
+    const t = board();
+    t.deps.hosts.push({ dump: () => Promise.reject(new Error('panel gone')) });
+    await dumpBoardState(t.deps);
+    expect(log.find('error dump host', 'error')).toHaveLength(1);
+    expect(log.find('dump host', 'info')).toHaveLength(1);
+    expect(log.channel.show).toHaveBeenCalled();
   });
 
   it('The dump opens the log', async () => {
     const log = fakeLog();
     const t = board();
+    await t.parser.getTasks();
     await dumpBoardState(t.deps);
     expect(log.channel.show).toHaveBeenCalled();
     expect(log.find('dump host', 'info')).toHaveLength(1);

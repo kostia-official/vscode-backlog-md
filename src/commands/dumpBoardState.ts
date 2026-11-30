@@ -2,8 +2,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { BacklogParser } from '../core/BacklogParser';
-import { formatBoardDump, type HostDump } from '../core/boardDump';
+import { byStatus, formatBoardDump, type HostDump, type HostSides } from '../core/boardDump';
 import { log, logChannel } from '../core/log';
+import { BOARD_MODES, loadBoardTasks, type BoardMode } from '../providers/BoardFeed';
 
 export interface DumpBoardDeps {
   root(): { backlogPath: string; configPath?: string; projectRoot?: string } | undefined;
@@ -13,38 +14,55 @@ export interface DumpBoardDeps {
   lastWatch(): number | undefined;
 }
 
+const FOLDER: Record<BoardMode, string> = {
+  kanban: 'tasks',
+  list: 'tasks',
+  drafts: 'drafts',
+  archived: 'archive/tasks',
+};
+
 /**
- * Writes the `dump` lines to the Backlog log and opens it. "parser" is the live parser's cache;
- * "disk" is read by a fresh parser, so the live cache is not touched.
+ * Writes the `dump` lines to the Backlog log and opens it. Per host, "parser" is what the live
+ * parser caches for its mode, with no read; "disk" is read by a fresh parser, so the live cache
+ * is not touched. A host whose dump fails is logged and left out.
  */
 export async function dumpBoardState(deps: DumpBoardDeps): Promise<void> {
-  const root = deps.root();
-  const parser = deps.parser();
-  if (!root || !parser) {
-    log.info('dump no board found in the workspace');
+  try {
+    const root = deps.root();
+    const parser = deps.parser();
+    if (!root || !parser) return void log.info('dump no board found in the workspace');
+    const fresh = new BacklogParser(root.backlogPath, root.configPath, root.projectRoot);
+    const settled = await Promise.allSettled(deps.hosts.map((h) => h.dump()));
+    const hosts: HostSides[] = [];
+    for (const result of settled) {
+      if (result.status === 'rejected') log.error('error dump host', result.reason);
+      else if (result.value) hosts.push(await sides(result.value, parser, fresh));
+    }
+    const disk = await fresh.getTasks();
+    const lines = formatBoardDump({
+      root: root.backlogPath,
+      configPath: root.configPath,
+      statuses: await parser.getStatuses(),
+      patterns: deps.patterns(),
+      lastWatch: deps.lastWatch(),
+      hosts,
+      unparsedFiles: unparsedFiles(path.join(root.backlogPath, 'tasks'), disk),
+    });
+    for (const line of lines) log.info(line);
+  } catch (error) {
+    log.error('error dump', error);
+  } finally {
     logChannel()?.show(true);
-    return;
   }
-  const fresh = new BacklogParser(root.backlogPath, root.configPath, root.projectRoot);
-  const [statuses, parserCached, disk, hosts] = await Promise.all([
-    parser.getStatuses(),
-    parser.getTasks(),
-    fresh.getTasks(),
-    Promise.all(deps.hosts.map((h) => h.dump())),
-  ]);
-  const lines = formatBoardDump({
-    root: root.backlogPath,
-    configPath: root.configPath,
-    statuses,
-    patterns: deps.patterns(),
-    lastWatch: deps.lastWatch(),
-    hosts: hosts.filter((h): h is HostDump => h !== undefined),
-    parserCached,
-    disk,
-    unparsedFiles: unparsedFiles(path.join(root.backlogPath, 'tasks'), disk),
-  });
-  for (const line of lines) log.info(line);
-  logChannel()?.show(true);
+}
+
+/** The parser and disk sides of a host, read for its board mode (kanban for a non-board view). */
+async function sides(host: HostDump, parser: BacklogParser, fresh: BacklogParser) {
+  const mode = (BOARD_MODES.includes(host.mode as BoardMode) ? host.mode : 'kanban') as BoardMode;
+  const cached = parser.cachedTasks(FOLDER[mode]);
+  const shown = mode === 'drafts' ? cached.map((t) => ({ ...t, status: 'Draft' })) : cached;
+  const disk = await loadBoardTasks(fresh, mode, false);
+  return { ...host, parser: byStatus(shown), disk: byStatus(disk) };
 }
 
 /** The `.md` files in the tasks folder that gave no task. */

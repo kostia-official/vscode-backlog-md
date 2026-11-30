@@ -41,7 +41,13 @@ describe('TasksController diagnostics', () => {
     const t = controller();
     const dump = await t.controller.dump(20);
     expect(t.posted.map((m) => m.type)).toEqual(['requestBoardDump']);
-    expect(dump).toEqual({ kind: 'editor', mode: 'kanban', lastLoad: undefined, extension: {} });
+    expect(dump).toEqual({
+      kind: 'editor',
+      mode: 'kanban',
+      crossBranch: false,
+      lastLoad: undefined,
+      extension: {},
+    });
   });
 
   it('dump carries the webview reply', async () => {
@@ -57,5 +63,15 @@ describe('TasksController diagnostics', () => {
     const dump = await t.controller.dump();
     expect(t.posted).toEqual([]);
     expect(dump.webview).toBeUndefined();
+  });
+
+  it('two dumps at once both get the webview reply', async () => {
+    const t = controller();
+    const first = t.controller.dump();
+    const second = t.controller.dump();
+    const reply = { columns: ['To Do'], cards: {} };
+    await t.controller.handleMessage({ type: 'boardDump', ...reply });
+    expect((await first).webview).toEqual(reply);
+    expect((await second).webview).toEqual(reply);
   });
 });

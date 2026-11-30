@@ -71,9 +71,9 @@ export class TasksViewProvider implements vscode.WebviewViewProvider {
     return this.controller.checkAndSendIntegrationState();
   }
 
-  /** The dump of the sidebar board; its webview part is none while the view is not ready. */
+  /** The dump of the sidebar board; none while the sidebar was never opened. */
   dump(): Promise<HostDump | undefined> {
-    return this.controller.dump();
+    return this._view ? this.controller.dump() : Promise.resolve(undefined);
   }
 
   refresh(reason?: LoadReason): Promise<void> {

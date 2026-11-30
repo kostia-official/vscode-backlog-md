@@ -3,11 +3,24 @@ import type { ExtensionMessage, Task } from '../core/types';
 import { buildBoardTasks, diffBoard } from '../core/boardPayload';
 import { perfEnabled, perfLog } from '../core/perfLog';
 import { log } from '../core/log';
+import { byStatus } from '../core/boardDump';
 import { postLoadError } from './loadError';
 import type { TasksViewMode } from './TasksController';
 
 export type BoardMode = 'kanban' | 'list' | 'drafts' | 'archived';
-const BOARD_MODES: readonly TasksViewMode[] = ['kanban', 'list', 'drafts', 'archived'];
+export const BOARD_MODES: readonly TasksViewMode[] = ['kanban', 'list', 'drafts', 'archived'];
+
+/** The tasks a board mode shows. */
+export function loadBoardTasks(
+  parser: BacklogParser,
+  mode: BoardMode,
+  crossBranch: boolean
+): Promise<Task[]> {
+  if (mode === 'archived') return parser.getArchivedTasks();
+  if (mode === 'drafts') return parser.getDrafts();
+  if (crossBranch) return parser.getTasksWithCrossBranch();
+  return parser.getTasks();
+}
 
 /** Why a load was asked for; a run names every reason merged into it. */
 export type LoadReason =
@@ -75,12 +88,11 @@ export class BoardFeed {
 
   /** The ids of the cards last posted, by status. */
   snapshot(): Record<string, string[]> {
-    const columns: Record<string, string[]> = {};
-    for (const json of this.lastPosted.values()) {
-      const card = JSON.parse(json) as { id: string; status: string };
-      (columns[card.status] ??= []).push(card.id);
-    }
-    return columns;
+    return byStatus(
+      [...this.lastPosted.values()].map(
+        (json) => JSON.parse(json) as { id: string; status: string }
+      )
+    );
   }
 
   /** A new webview: the next load posts the whole board and every side message. */
@@ -156,10 +168,7 @@ export class BoardFeed {
   }
 
   private loader(parser: BacklogParser, mode: BoardMode): Promise<Task[]> {
-    if (mode === 'archived') return parser.getArchivedTasks();
-    if (mode === 'drafts') return parser.getDrafts();
-    if (this.deps.crossBranch()) return parser.getTasksWithCrossBranch();
-    return parser.getTasks();
+    return loadBoardTasks(parser, mode, this.deps.crossBranch());
   }
 
   /** Posts the board or its diff; returns the number of changed cards. */

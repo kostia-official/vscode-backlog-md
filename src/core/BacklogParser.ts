@@ -127,6 +127,14 @@ export class BacklogParser {
     return this.getTasksFromFolder('tasks');
   }
 
+  /** The tasks the cache holds for `folderName`, with no stat and no parse: what a load starts from. */
+  cachedTasks(folderName = 'tasks'): Task[] {
+    const prefix = path.join(this.backlogPath, folderName) + path.sep;
+    return [...this.index.parsed]
+      .filter(([p]) => p.startsWith(prefix) && !p.slice(prefix.length).includes(path.sep))
+      .map(([, entry]) => entry.task);
+  }
+
   /**
    * Get tasks from a specific subfolder within the backlog directory
    */
