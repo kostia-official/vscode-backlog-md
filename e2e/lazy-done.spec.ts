@@ -144,4 +144,11 @@ test.describe('Lazy Done column', () => {
     await expect(page.locator('tbody tr')).toHaveCount(1);
     await expect(page.locator('tbody tr')).toContainText('Done task 699');
   });
+
+  test('board search finds the oldest Done task by its number', async ({ page }) => {
+    await open(page, bigBoard(699, 136));
+    await page.locator('#kanban-view [data-testid="search-input"]').fill('DONE-699');
+    expect(await doneIds(page)).toEqual(['DONE-699']);
+    await expect(doneHeader(page)).toHaveText('1');
+  });
 });

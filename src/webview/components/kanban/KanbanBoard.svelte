@@ -9,6 +9,7 @@
     sortCardsByOrdinal,
     type CardData,
   } from '../../../core/ordinalUtils';
+  import { matchesSearch } from '../../lib/boardState';
 
 
   interface StatusColumn {
@@ -26,6 +27,7 @@
     taskIdDisplay: TaskIdDisplayMode;
     activeEditedTaskId?: string | null;
     selectedLabels?: string[];
+    searchQuery?: string;
     /** Cards shown in the flat Done column (the last configured status). */
     doneShown?: number;
     onShowMoreDone?: () => void;
@@ -54,6 +56,7 @@
     taskIdDisplay,
     activeEditedTaskId = null,
     selectedLabels = [],
+    searchQuery = '',
     doneShown,
     onShowMoreDone,
     onSelectTask,
@@ -68,10 +71,24 @@
 
   // Filter out subtasks (they are represented by progress on parent cards)
   let topLevelTasks = $derived(tasks.filter((t) => !t.parentTaskId));
-  // Label filter (OR); the empty-backlog message still reads the unfiltered list.
-  let shownTasks = $derived(
-    selectedLabels.length ? topLevelTasks.filter((t) => t.labels.some((l) => selectedLabels.includes(l))) : topLevelTasks
+  let searching = $derived(searchQuery.trim() !== '');
+  // A subtask has no card: a search that matches it finds its parent card.
+  let subtaskHitParents = $derived(
+    new Set(tasks.filter((t) => t.parentTaskId && matchesSearch(t, searchQuery)).map((t) => t.parentTaskId))
   );
+  // Label filter (OR) and search; with no filter this is `topLevelTasks` itself.
+  // The empty-backlog message still reads the unfiltered list.
+  let shownTasks = $derived(
+    selectedLabels.length || searching
+      ? topLevelTasks.filter(
+          (t) =>
+            (!selectedLabels.length || t.labels.some((l) => selectedLabels.includes(l))) &&
+            (matchesSearch(t, searchQuery) || subtaskHitParents.has(t.id))
+        )
+      : topLevelTasks
+  );
+  // While the search keeps a collapsed column or group open, its header click does nothing.
+  const noToggle = () => {};
 
   // Group tasks by milestone
   let milestoneGroups = $derived.by(() => {
@@ -158,7 +175,7 @@
 
     // Calculate ordinals; a filtered column places the drop among its hidden cards too
     let ordinalUpdates;
-    if (selectedLabels.length) {
+    if (shownTasks !== topLevelTasks) {
       const fullColumn = sortCardsByOrdinal(
         topLevelTasks
           .filter((t) => t.id !== taskId && t.status.toLowerCase() === newStatus.toLowerCase())
@@ -193,10 +210,11 @@
           milestoneLabel={group.label}
           tasks={group.tasks}
           {columns}
-          collapsed={collapsedMilestones.has(group.id ?? '__uncategorized__')}
+          collapsed={collapsedMilestones.has(group.id ?? '__uncategorized__') &&
+            !(searching && group.tasks.length)}
+          onToggleCollapse={searching && group.tasks.length ? noToggle : onToggleMilestoneCollapse}
           {taskIdDisplay}
           {activeEditedTaskId}
-          onToggleCollapse={onToggleMilestoneCollapse}
         {onSelectTask}
         {onOpenTask}
         {onReadOnlyDragAttempt}
@@ -225,10 +243,10 @@
         tasks={columnTasks}
         doneShown={isDone ? doneShown : undefined}
         onShowMoreDone={isDone ? onShowMoreDone : undefined}
-        collapsed={collapsedColumns.has(col.status)}
+        collapsed={collapsedColumns.has(col.status) && !(searching && columnTasks.length)}
         {taskIdDisplay}
         {activeEditedTaskId}
-        onToggleCollapse={onToggleColumnCollapse}
+        onToggleCollapse={searching && columnTasks.length ? noToggle : onToggleColumnCollapse}
         {onSelectTask}
         {onOpenTask}
         {onReadOnlyDragAttempt}
