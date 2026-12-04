@@ -11,7 +11,6 @@
   import { statusToClass, customStatusStyle } from '../../lib/statusColors';
   import { formatTaskIdForDisplay } from '../../lib/taskIdDisplay';
   import { selectOnFocus } from '../../lib/selectOnFocus';
-  import { matchesSearch } from '../../lib/boardState';
   import {
     compareByOrdinal,
     compareDoneNewestFirst,
@@ -116,10 +115,13 @@
       }
     }
 
-    if (searchQuery.trim()) {
-      const query = searchQuery.trim().toLowerCase();
+    if (searchQuery) {
+      const query = searchQuery.toLowerCase();
       filtered = filtered.filter(
-        (t) => matchesSearch(t, query) || (t.description && t.description.toLowerCase().includes(query))
+        (t) =>
+          t.id.toLowerCase().includes(query) ||
+          t.title.toLowerCase().includes(query) ||
+          (t.description && t.description.toLowerCase().includes(query))
       );
     }
 

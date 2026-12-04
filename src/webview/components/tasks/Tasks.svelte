@@ -55,6 +55,7 @@
   let allLabels = $derived([...new Set([...configLabels, ...tasks.flatMap((t) => t.labels)])].sort());
   let currentPriority = $state('');
   let searchQuery = $state('');
+  let boardSearch = $state('');
 
   // Toast state
   let toastMessage = $state<string | null>(null);
@@ -465,8 +466,8 @@
       labels={allLabels}
       selected={selectedLabels}
       onLabelsChange={handleLabelsChange}
-      {searchQuery}
-      onSearchChange={handleSearchChange}
+      searchQuery={boardSearch}
+      onSearchChange={(q) => (boardSearch = q)}
     />
     <div id="kanban-app">
       <KanbanBoard
@@ -479,7 +480,7 @@
         {taskIdDisplay}
         {activeEditedTaskId}
         {selectedLabels}
-        {searchQuery}
+        searchQuery={boardSearch}
         doneShown={board.doneShown}
         onShowMoreDone={() => (board = showMoreDone(board))}
         onSelectTask={handleSelectTask}

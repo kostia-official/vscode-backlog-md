@@ -89,6 +89,37 @@ test.describe('Kanban search', () => {
     await expect(page.locator('[data-testid="task-D-9"]')).toBeVisible();
   });
 
+  test('a header click on a column the search keeps open saves no collapse', async ({ page }) => {
+    await postMessageToWebview(page, { type: 'columnCollapseChanged', collapsedColumns: ['Done'] });
+    await search(page).fill('old done');
+    await clearPostedMessages(page);
+    await page.locator('[data-testid="column-Done"] .column-header').click();
+    await expect(page.locator('[data-testid="task-D-9"]')).toBeVisible();
+    expect(
+      (await getPostedMessages(page)).filter((m) => m.type === 'toggleColumnCollapse')
+    ).toEqual([]);
+  });
+
+  test('a subtask match shows its parent card', async ({ page }) => {
+    await postMessageToWebview(page, {
+      type: 'tasksUpdated',
+      tasks: [
+        ...tasks,
+        { ...task('D-123.1', 'Hidden child step', 'To Do'), parentTaskId: 'D-123' },
+      ],
+    });
+    await search(page).fill('D-123.1');
+    expect(await cardIds(page)).toEqual(['D-123']);
+  });
+
+  test('the board and the list keep their own search text', async ({ page }) => {
+    await search(page).fill('dragon');
+    await page.locator('[data-testid="tab-list"]').click();
+    await expect(page.locator('#list-view [data-testid="search-input"]')).toHaveValue('');
+    await page.locator('[data-testid="tab-kanban"]').click();
+    await expect(search(page)).toHaveValue('dragon');
+  });
+
   test('a drop below the last shown card lands before the hidden cards', async ({ page }) => {
     await postMessageToWebview(page, {
       type: 'tasksUpdated',

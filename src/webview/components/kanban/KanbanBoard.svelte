@@ -72,6 +72,10 @@
   // Filter out subtasks (they are represented by progress on parent cards)
   let topLevelTasks = $derived(tasks.filter((t) => !t.parentTaskId));
   let searching = $derived(searchQuery.trim() !== '');
+  // A subtask has no card: a search that matches it finds its parent card.
+  let subtaskHitParents = $derived(
+    new Set(tasks.filter((t) => t.parentTaskId && matchesSearch(t, searchQuery)).map((t) => t.parentTaskId))
+  );
   // Label filter (OR) and search; with no filter this is `topLevelTasks` itself.
   // The empty-backlog message still reads the unfiltered list.
   let shownTasks = $derived(
@@ -79,10 +83,12 @@
       ? topLevelTasks.filter(
           (t) =>
             (!selectedLabels.length || t.labels.some((l) => selectedLabels.includes(l))) &&
-            matchesSearch(t, searchQuery)
+            (matchesSearch(t, searchQuery) || subtaskHitParents.has(t.id))
         )
       : topLevelTasks
   );
+  // While the search keeps a collapsed column or group open, its header click does nothing.
+  const noToggle = () => {};
 
   // Group tasks by milestone
   let milestoneGroups = $derived.by(() => {
@@ -206,9 +212,9 @@
           {columns}
           collapsed={collapsedMilestones.has(group.id ?? '__uncategorized__') &&
             !(searching && group.tasks.length)}
+          onToggleCollapse={searching && group.tasks.length ? noToggle : onToggleMilestoneCollapse}
           {taskIdDisplay}
           {activeEditedTaskId}
-          onToggleCollapse={onToggleMilestoneCollapse}
         {onSelectTask}
         {onOpenTask}
         {onReadOnlyDragAttempt}
@@ -240,7 +246,7 @@
         collapsed={collapsedColumns.has(col.status) && !(searching && columnTasks.length)}
         {taskIdDisplay}
         {activeEditedTaskId}
-        onToggleCollapse={onToggleColumnCollapse}
+        onToggleCollapse={searching && columnTasks.length ? noToggle : onToggleColumnCollapse}
         {onSelectTask}
         {onOpenTask}
         {onReadOnlyDragAttempt}

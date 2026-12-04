@@ -59,6 +59,7 @@
 
   .board-search {
     flex: 0 1 240px;
+    min-width: 80px;
     padding: 3px 8px;
     font-size: 12px;
   }
