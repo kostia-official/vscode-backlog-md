@@ -465,6 +465,8 @@
       labels={allLabels}
       selected={selectedLabels}
       onLabelsChange={handleLabelsChange}
+      {searchQuery}
+      onSearchChange={handleSearchChange}
     />
     <div id="kanban-app">
       <KanbanBoard
@@ -477,6 +479,7 @@
         {taskIdDisplay}
         {activeEditedTaskId}
         {selectedLabels}
+        {searchQuery}
         doneShown={board.doneShown}
         onShowMoreDone={() => (board = showMoreDone(board))}
         onSelectTask={handleSelectTask}

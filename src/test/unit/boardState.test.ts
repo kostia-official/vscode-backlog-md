@@ -7,6 +7,7 @@ import {
   clearPending,
   confirmPending,
   initialBoard,
+  matchesSearch,
   setDoneStatus,
   setPending,
   showMoreDone,
@@ -139,5 +140,21 @@ describe('boardState', () => {
     expect(s.doneShown).toBe(52);
     s = applyFull(s, visibleTasks(s));
     expect(s.doneShown).toBe(52);
+  });
+});
+
+describe('matchesSearch', () => {
+  const t = { id: 'D-123', title: 'Board Extension search' };
+  it('matches any part of the title, case ignored', () => {
+    expect(matchesSearch(t, 'extension')).toBe(true);
+    expect(matchesSearch(t, '  BOARD ext ')).toBe(true);
+  });
+  it('matches the number with or without its prefix', () => {
+    expect(matchesSearch(t, 'd-123')).toBe(true);
+    expect(matchesSearch(t, '123')).toBe(true);
+  });
+  it('an empty query matches all, other text matches nothing', () => {
+    expect(matchesSearch(t, '  ')).toBe(true);
+    expect(matchesSearch(t, 'D-124')).toBe(false);
   });
 });

@@ -147,3 +147,9 @@ export function confirmPending(
 export function showMoreDone(state: BoardState): BoardState {
   return { ...state, doneShown: state.doneShown + DONE_PAGE };
 }
+
+/** The board and list search: any part of the id (`D-123`, `123`) or the title, case ignored. */
+export function matchesSearch(task: { id: string; title: string }, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  return !q || task.id.toLowerCase().includes(q) || task.title.toLowerCase().includes(q);
+}

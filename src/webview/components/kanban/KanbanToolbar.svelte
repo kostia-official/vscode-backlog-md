@@ -7,12 +7,16 @@
     labels,
     selected,
     onLabelsChange,
+    searchQuery,
+    onSearchChange,
   }: {
     milestoneGrouping: boolean;
     onToggleGrouping: (enabled: boolean) => void;
     labels: string[];
     selected: string[];
     onLabelsChange: (next: string[]) => void;
+    searchQuery: string;
+    onSearchChange: (query: string) => void;
   } = $props();
 </script>
 
@@ -36,6 +40,14 @@
     </button>
   </div>
   <LabelFilter {labels} {selected} onChange={onLabelsChange} />
+  <input
+    type="text"
+    class="search-input board-search"
+    placeholder="Search tasks..."
+    value={searchQuery}
+    oninput={(e) => onSearchChange((e.target as HTMLInputElement).value)}
+    data-testid="search-input"
+  />
 </div>
 
 <style>
@@ -43,5 +55,11 @@
     display: flex;
     gap: 8px;
     align-items: center;
+  }
+
+  .board-search {
+    flex: 0 1 240px;
+    padding: 3px 8px;
+    font-size: 12px;
   }
 </style>
